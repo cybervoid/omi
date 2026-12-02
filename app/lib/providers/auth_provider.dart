@@ -13,7 +13,6 @@ import 'package:omi/backend/http/api/account_deletion.dart';
 import 'package:omi/backend/http/api_result.dart';
 import 'package:omi/services/account_deletion_data.dart';
 import 'package:omi/env/env.dart';
-import 'package:omi/env/environment_profile.dart';
 import 'package:omi/app_globals.dart';
 import 'package:omi/providers/base_provider.dart';
 import 'package:omi/services/account_cutover/account_cutover_runtime.dart';
@@ -205,9 +204,9 @@ class AuthenticationProvider extends BaseProvider {
     notifyListeners();
   }
 
-  /// True only for a local_dev build. Drives whether the dev sign-in affordance
-  /// is offered at all; the authoritative gate is server-side.
-  bool get isLocalDevProfile => Env.profile == AppEnvironmentProfile.localDev;
+  /// Emulator-backed development uses the local sign-in endpoint. Remote
+  /// self-hosts share the dev flavor but must offer real provider sign-in.
+  bool get usesLocalDevSignIn => Env.shouldUseFirebaseAuthEmulator;
 
   Future<void> onLocalDevSignIn(Function() onSignIn) async {
     if (loading) return;

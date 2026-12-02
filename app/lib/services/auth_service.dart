@@ -784,6 +784,10 @@ class AuthService {
       throw StateError('Local development sign-in is only available in the local_dev profile.');
     }
 
+    if (!Env.shouldUseFirebaseAuthEmulator) {
+      throw StateError('Local development sign-in requires a Firebase Auth emulator. Use provider sign-in instead.');
+    }
+
     final response = await http.post(
       Uri.parse('${Env.authApiBaseUrl}v1/auth/local-dev/custom-token'),
       headers: {'Content-Type': 'application/x-www-form-urlencoded'},

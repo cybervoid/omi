@@ -26,6 +26,11 @@ on:
         required: false
         default: ''
 
+      android_only:
+        description: 'Skip unchanged backend images for an Android-only correction'
+        type: boolean
+        default: false
+
 permissions:
   contents: read
   packages: write
@@ -45,6 +50,7 @@ env:
 
 jobs:
   images:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.android_only) }}
     name: Image (${{ matrix.name }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -193,6 +199,8 @@ jobs:
           [[ "$API_BASE_URL" == https://* ]] || { echo "API_BASE_URL must be HTTPS" >&2; exit 1; }
           flutter pub get
           dart run build_runner build --delete-conflicting-outputs
+          flutter test test/unit/auth_service_local_dev_test.dart test/unit/remote_selfhost_sign_in_test.dart
+          flutter test test/unit/remote_selfhost_sign_in_test.dart --dart-define=OMI_SELF_HOSTED_REMOTE=true
           flutter build apk --release --flavor dev --target-platform android-arm64 \
             --build-name="$VERSION_NAME" --build-number="$VERSION_CODE" \
             --dart-define=OMI_SELF_HOSTED_REMOTE=true \
