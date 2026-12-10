@@ -13,7 +13,7 @@ from testing.pipeline_lab.scenario import checks, standins
 from testing.pipeline_lab.scenario.audio import PUBLIC_CASSETTES, AudioError, _fixture_cassettes, public_audio_hashes
 from testing.pipeline_lab.scenario.spec import ScenarioError, load_scenario, parse_scenario
 from testing.pipeline_lab.scenario.stack import SCENARIO_DIR
-from testing.pipeline_lab.speakers.scenario import LabUnit, ScenarioSpeakers, SpeakerScoring
+from testing.pipeline_lab.speakers.scenario import LabUnit, ScenarioSpeakers, SpeakerScoring, verified_source_path
 
 LIBRI = '../../speakers/fixtures/public-libri'
 SPEAKER_SCENARIOS = (
@@ -338,3 +338,122 @@ def test_compare_metric_reports_each_speaker_scenarios_scorecard(tmp_path):
     assert values['spk.resolution'] == 'resolved'
     assert 'spk.owner_precision' not in values  # null: nothing to measure
     assert not any(key.startswith('plain.') for key in values)
+
+
+# Source-derived completion replaces only the historical legacy-pass mechanism.
+PARTIAL_SOURCE_EXPECTATION = {
+    'attribution_min': 0.9,
+    'owner_recall_min': 0.8,
+    'owner_precision_min': 0.9,
+    'named_accuracy_min': 0.8,
+    'wrong_name_max': 0.05,
+    'voices': [3, 1],
+    'resolution': 'resolved',
+    'source_authority_min': 1,
+}
+
+
+def _partial_source_check():
+    scenario = load_scenario(SCENARIO_DIR / 'speaker_partial_final_pass_keeps_voices.json')
+    return next(check for check in scenario.checks if check.label == 'voices_consistent')
+
+
+def _partial_source_card(counts=None, final_pass=()):
+    observed = (
+        counts
+        if counts is not None
+        else {
+            'source_prepare_success': 1,
+            'source_authorized_clips_read': 10,
+            'source_publication_fence_validated': 1,
+        }
+    )
+    return {
+        **CARD,
+        'attribution': 0.9706,
+        'owner_precision': 1.0,
+        'owner_recall': 1.0,
+        'named_accuracy': 0.9524,
+        'wrong_name_rate': 0.0,
+        'voices': 4,
+        'truth_voices': 3,
+        'source_authority': int(verified_source_path(observed, final_pass)),
+        'resolution': 'resolved',
+        'final_pass': final_pass[-1] if final_pass else None,
+    }
+
+
+def test_partial_source_contract_preserves_quality_budgets_and_legacy_flags():
+    path = SCENARIO_DIR / 'speaker_partial_final_pass_keeps_voices.json'
+    raw = json.loads(path.read_text())
+    assert _partial_source_check().fields['speakers'] == PARTIAL_SOURCE_EXPECTATION
+    assert raw['expect'][1]['speakers'] == PARTIAL_SOURCE_EXPECTATION
+    assert {key: value for key, value in raw['budget'].items() if key != 'note'} == {
+        'reads': 314,
+        'writes': 61,
+        'deletes': 1,
+        'noop_writes': 4,
+        'vendor_calls': {'stt': 1, 'llm': 6},
+    }
+    assert raw['env'] == {
+        'BATCH_FINAL_PASS_V3_SOURCES_ENABLED': 'true',
+        'BATCH_FINAL_PASS_APPEND_CONFLICTING_UNITS_ENABLED': 'true',
+        'BATCH_FINAL_PASS_KEEP_RESOLVED_ON_PARTIAL_ENABLED': 'true',
+    }
+
+
+def test_partial_source_contract_accepts_verified_completion_without_legacy_pass():
+    card = _partial_source_card()
+    assert card['source_authority'] == 1 and card['final_pass'] is None
+    result = checks.evaluate(_partial_source_check(), [_row(card)], 'B')
+    assert result.ok, result.detail
+
+
+@pytest.mark.parametrize(
+    'missing',
+    [
+        'source_prepare_success',
+        'source_authorized_clips_read',
+        'source_publication_fence_validated',
+    ],
+)
+def test_partial_source_contract_requires_each_real_source_observation(missing):
+    counts = {
+        'source_prepare_success': 1,
+        'source_authorized_clips_read': 10,
+        'source_publication_fence_validated': 1,
+    }
+    counts.pop(missing)
+    card = _partial_source_card(counts=counts)
+    assert card['source_authority'] == 0
+    result = checks.evaluate(_partial_source_check(), [_row(card)], 'B')
+    assert not result.ok and 'source_authority=0' in result.detail
+
+
+@pytest.mark.parametrize('outcome', ['success', 'failed_unassigned_words', 'None'])
+def test_partial_source_contract_refuses_a_legacy_pass_even_if_it_succeeded(outcome):
+    card = _partial_source_card(final_pass=[outcome])
+    assert card['source_authority'] == 0
+    result = checks.evaluate(_partial_source_check(), [_row(card)], 'B')
+    assert not result.ok and 'source_authority=0' in result.detail
+
+
+@pytest.mark.parametrize(
+    'field,value',
+    [
+        ('attribution', 0.89),
+        ('owner_recall', 0.79),
+        ('owner_precision', 0.89),
+        ('named_accuracy', 0.79),
+        ('wrong_name_rate', 0.051),
+        ('voices', 5),
+        ('source_authority', 0),
+        ('resolution', 'unavailable'),
+        ('attribution', None),
+    ],
+)
+def test_partial_source_contract_still_rejects_failed_quality_and_resolution(field, value):
+    card = {**_partial_source_card(), field: value}
+    result = checks.evaluate(_partial_source_check(), [_row(card)], 'B')
+    assert not result.ok, result.detail
+    assert f'{field}=' in result.detail

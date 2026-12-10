@@ -1,6 +1,6 @@
 {
   "name": "speaker_partial_final_pass_keeps_voices",
-  "description": "One batch-lane recording of three real voices taking short turns (public LibriSpeech, 35 s): the owner, an enrolled person and an unenrolled stranger; Finish is tapped while capturing. The resolver groups the voices and marks the conversation resolved; the whole-conversation final pass then cannot place two one-word segments (diarizer-gap words) and applies the rest (failed_unassigned_words). Before BATCH_FINAL_PASS_KEEP_RESOLVED_ON_PARTIAL_ENABLED the applied segments took new speaker ids beside the resolver's and the conversation became unavailable, which the app shows as plain \"Speaker\" for every unnamed voice (measured 2026-11-26). With it each final-pass voice reuses the resolver voice holding most of its words, one to one, and the conversation stays resolved. voices allows one extra: the two one-word fragments are the resolver's own abstentions (unit scope), left as they were by both passes.",
+  "description": "One batch-lane recording of three real voices taking short turns (public LibriSpeech, 35 s): the owner, an enrolled person and an unenrolled stranger; Finish is tapped while capturing. Retains the historical partial-final-pass scenario ID for comparison continuity. This source-derived candidate must remain resolved, preserve the same speaker accuracy and voice-count requirements, and use successful authorized source clip reads plus real publication-fence validation with no legacy run_batch_final_pass call. Two short provider-gap abstentions may retain capture IDs, so the unchanged voices tolerance permits one extra ID. The legacy failed_unassigned_words outcome is not the completion contract for this source-aware path.",
   "origins": [
     {
       "id": "O",
@@ -53,7 +53,7 @@
           1
         ],
         "resolution": "resolved",
-        "final_pass": "failed_unassigned_words"
+        "source_authority_min": 1
       }
     }
   ],

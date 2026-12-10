@@ -17,7 +17,7 @@ remain active. Standard-protection PCM is used; this does not exercise encrypted
 staged artifacts. The legacy staged-unit stand-ins remain installed for older-head
 experiments, and their invocation counters show whether they ran.
 
-The owner/person Finish scenario retains all voice thresholds and now requires
+The owner/person Finish and partial-voices scenarios retain all voice thresholds and require
 `resolution=resolved` plus `source_authority_min=1`, rather than incorrectly expecting
 legacy `run_batch_final_pass=success`. The new report flag requires *all* of:
 successful real source preparation, successful authorized decoded clip reads, a
@@ -30,17 +30,19 @@ Replay misses are blockers, not permission for vendor calls or model downloads.
 Run with `--stt replay --speakers replay`, an owner-only external lab root, one job,
 and a per-case deadline. The scenario CLI owns its emulator/Redis PIDs and cleanup.
 
-## Current candidate blocker (not a lab success)
+## Placement provenance and retained refusals
 
-The real placement helper classifies both `sync:` and `final:batch:` non-v2 file
-clocks as reason `sync`. The source integration bridge treats that reason as a
-mandatory *sync store*, even with native provider metadata `timing_store=batch`.
-It rejects these eight batch placements before inventory window authorization.
-Do not change the lab to mark batch bytes as sync, invent a v2 capture marker,
-or suppress this veto. A focused test constructs a real prepared source inventory,
-proves its batch window is authorized, then records the real bridge returning no
-authorities for the real `locate` result. A product fix needs separate ownership:
-distinguish generic file-clock placement from explicit sync-store provenance, while
-preserving explicit `audio_source.type=sync`, provider timing-store conflict checks,
-and actual source object-store authorization. Until then, voice metrics fail and
-`source_authority` remains zero despite successful preparation/fence validation.
+Generic file-clock placement is not a store declaration. The source bridge now
+uses native provider timing metadata and real source-inventory authorization to
+select batch versus sync storage. Explicit sync source, conflicting provider
+store declarations, unknown fingerprints/claims, deleted or revoked material,
+manual-stop boundaries and true sample/interval overruns remain refusals. Exact
+canonical origin-plus-relative placement avoids rounded-epoch endpoint errors;
+it does not add an allowance outside the authorized interval.
+
+The partial-voices scenario requires `resolution=resolved` and
+`source_authority_min=1`, with its original attribution, owner/named accuracy,
+wrong-name and voice-count limits unchanged. Its historical scenario ID is kept,
+but a legacy final-pass outcome is no longer demanded on the source-derived path.
+The report flag still refuses any recorded legacy pass, including a successful
+one; do not disable legacy flags or forge successful source observations to pass.
