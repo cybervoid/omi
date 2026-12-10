@@ -1,0 +1,32 @@
+{
+  "activation_authorized": false,
+  "archive_path": "backend/deploy/runtime_env/archive/usage-month-enable-5.patch",
+  "archived_from_head": "0298ad6e19a5d981f7c43fd017c329b1f17e17a4",
+  "compose_input": false,
+  "epoch_changed": false,
+  "introduced_by": "99cdcf536b8253f3d65f333d9ac47157d1a51d54",
+  "original_path": "backend/deploy/runtime_env/pending/usage-month-enable-5.patch",
+  "preserved_sync_percentages": [
+    100,
+    100
+  ],
+  "proposed_monthly_percentages": {
+    "backend": {
+      "after": 5,
+      "before": 100
+    },
+    "backend-integration": {
+      "after": 5,
+      "before": 100
+    },
+    "backend-sync-backfill": {
+      "after": 5,
+      "before": 0
+    }
+  },
+  "reason": "Single-account selfhost: obsolete fleet 5% rehearsal; preserve current source settings. Any future rollout requires a new reviewed proposal and artifact-bound qualification; this packet must not be applied.",
+  "retired_on": "2026-12-10",
+  "sha256": "ce37c170f9b04e97a8ed955e439dda088e1c188c8fa8aa03d80b4387754e2dd4",
+  "status": "retired-historical-evidence",
+  "ttl_changed": false
+}

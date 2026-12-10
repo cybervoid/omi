@@ -63,54 +63,58 @@ shipped at **0** because an old instance can write hourly usage without
 maintaining totals. A mixed-writer rollout would undercount paid/Free allowance.
 This accounting risk requires writer qualification before adding reader scope.
 
-Source declaration at preparation of the usage-month qualification PR (not live attestation):
+Current checked-in source declarations (2026-12-10; **not live attestation**):
 
-| Reader surface | Enable percent | `FSR_USAGE_MONTH_TOTAL_EPOCH` |
+| Reader surface | Cache / total percent | `FSR_USAGE_MONTH_TOTAL_EPOCH` |
 | --- | --- | --- |
-| Prod Cloud Run backend, backend-sync-backfill, backend-integration | 0 (intentional WQ31 exclusions retained) | `c2fs_20261026_r1` (inactive) |
-| Prod Cloud Run backend-sync | 100 (sync-only restoration, `3eaf4ccf`) | `c2fs_20261026_r1` |
-| Base, listen/pusher in both environments, jobs, desktop backend, all dev services | 0 | `v1` (inactive) |
+| Prod Cloud Run backend, backend-integration, backend-sync | 100 / 100 | `c2fs_20261026_r1` |
+| Prod backend-projection-pump (derived from integration) | 100 / 100 | `c2fs_20261026_r1` |
+| Prod Cloud Run backend-sync-backfill | 0 / 0 | `c2fs_20261026_r1` |
+| Prod listen and pusher (readers off) | 0 / 0 | `c2fs_20261026_r1` |
+| Base, jobs, desktop backend, dev services | 0 / 0 | `v1` (inactive) |
 
-The October 24 initial rollout schedule is superseded by this scope and sequence.
-The four Cloud Run declarations preserve the existing reader scope; this is a
-source contract, not fresh attestation of serving writer coverage. Other readers
-stay off and cannot seed/restamp totals. Do not enable a `v1` reader against the
-shared production totals. See [the runtime train](../deploy/runtime_env/README.md)
-for the complete replacement-literal policy and the independent people ramp.
+The configured monthly cache TTL remains 60 seconds. These source declarations
+are not qualification of deployed writers or permission to change reader scope.
+The old October rollout dates and 5% rehearsal are superseded; no scheduled
+activation remains. See [the runtime train](../deploy/runtime_env/README.md)
+for complete replacement-literal policy and the independent people ramp.
 
-The Infra Rollout Coordinator owns the next qualification and expansion:
+For this single-account selfhost, preserve the current source settings and
+accounting safeguards. Cohorts hash UID **and lever name**: 5% selects stable
+accounts independently per lever, not 5% of one account's requests or usage.
+One account may still have many hourly rows and repeated reads; no actual
+read savings or live settings are established here. Writers maintain totals
+regardless of these reader gates; some verified allowance-baseline reads also
+bypass them. Turning down either lever is not an accounting shutdown.
 
-1. Ship #23797's config in **listen → pusher → Cloud Run** order only after
-   the 10-27 batch entry/soak (~11:30Z) and lead admission. Verify each actual
-   serving artifact and complete literal/epoch before advancing. Preserve the
-   monthly reader split throughout; people starts at 5 independently.
-2. Before any additional monthly reader, attest the writer contract on **every**
-   source writer: listen, pusher, backend, sync, backfill, integration, desktop
-   backend Python helpers and operator/migration tooling. Verify actual serving
-   artifacts, traffic and drained old revisions/jobs. Cached totals must never
-   be initialized against mixed-version writers. By **2026-10-28 12:00Z**,
-   either establish this gate or record the blocker and leave new readers off.
-3. Align qualified new readers to the existing production epoch
-   **`c2fs_20261026_r1` while still at 0**, then enable 5. Default `v1` is not an
-   approved production reader epoch. If old writers have run since initialization,
-   keep all affected readers off, requalify all writers, and select a **new common
-   epoch** before enabling any scope instead of reusing potentially stale totals.
-4. Run synthetic/loopback equivalence on that artifact: require zero mismatches,
-   no accounting/Free allowance, 5xx or live-p95 regression, and no contention
-   errors for **two hours**; watch origin series and fallback rate. Only then may
-   the lead expand the qualified scope to 100, targeted by **2026-10-29 12:00Z**.
-   A failed gate is a blocker, not authorization to expand at the deadline.
-5. Measure matched full-day windows against 10-24/25 and confirm **D+1 billing**,
-   including added writes, initialization reads and fallbacks in net economics.
+Any future scope change requires a separate reviewed proposal and lead admission:
 
-Kill switch: set `usage_month_total:0` (preserve every other lever). This restores
-hourly reads and leaves maintenance on. If any old-writer code ran after a total
+1. Qualify **every** source writer: listen, pusher, backend, sync, backfill,
+   integration, desktop Python helpers and operator/migration tooling. Verify
+   actual serving artifacts and traffic, and drain old revisions/jobs before
+   the soak. Never initialize cached totals against mixed-version writers.
+2. Align qualified readers to a valid common production epoch while off before
+   adding scope. Default `v1` is not approved. If old or unknown writers ran
+   since initialization, keep affected readers off, requalify every writer and
+   select a **new common epoch**; reusing potentially stale totals is unsafe.
+3. Require **two hours** of artifact-bound synthetic/loopback equivalence with
+   zero mismatches, no accounting/Free allowance, 5xx or live-p95 regression,
+   and no contention errors; review origins and fallback rates. Preserve the
+   coverage and independence floors below and obtain a separate lead ruling.
+   No deadline or green source test authorizes a ramp.
+4. Measure matched full-day workload windows and **D+1 billing**, including
+   added writes, initialization, shadow reads and fallbacks in net economics.
+
+Total-reader rollback (only through separately authorized config/release): set
+`usage_month_total:0`, preserving every other lever. This restores hourly reads
+for gated total callers and leaves maintenance on; cache and nongated verified
+allowance-baseline reads are independent. It is not an accounting kill switch. If any old-writer code ran after a total
 was initialized, keep readers off until all writers are upgraded **and change
 the epoch before re-enabling**. A new epoch forces a transactional rebuild on
 first use; simply toggling the lever back on is unsafe after an old-writer
 rollback. Malformed/empty epoch values disable total reads.
 
-## Offline qualification and pending expansion
+## Offline qualification and retired rehearsal
 
 `python backend/scripts/qualify_usage_month.py [--evidence receipt.json]` reports
 `usage_month_cache` and `usage_month_total` qualification separately for backend,
@@ -129,7 +133,7 @@ JSON input fields (missing evidence fails closed):
   `old_writers_since_initialization`: explicitly false only when established.
   If true or unknown, `previous_epoch` must name the old epoch and differ from
   the new common epoch. Requalify every writer and align readers at 0 before use.
-  The pending patch preserves the existing epoch; it cannot perform this repair.
+  The retired packet preserves the existing epoch; it cannot perform this repair.
 - `writers`: entries for `listen`, `pusher`, `backend`, `sync`, `backfill`,
   `integration`, `desktop`, `operator`, `migration`. Each names `artifact`, `ref`,
   `started_at`, `ended_at`, `valid_until` (timezone-aware ISO timestamps),
@@ -174,24 +178,23 @@ existing results; it does not rerun usage arithmetic. This is source equivalence
 evidence, separate from the service's two-hour soak receipt. Do not fabricate a
 PASS report to fill an unavailable proof.
 
-The single unapplied config change is
-`backend/deploy/runtime_env/pending/usage-month-enable-5.patch`. It changes only
-`usage_month_cache` and `usage_month_total` from 0 to **5** in the three production
-Cloud Run service literals, preserving every other lever and epoch and leaving
-backend-sync at 100/100. It is outside the composer's input files. After lead2's
-ruling and qualification, the lead may apply it and regenerate the manifest:
+The obsolete 5% packet is retained byte-for-byte as
+[historical evidence](../deploy/runtime_env/archive/usage-month-enable-5.patch),
+with [retirement provenance](../deploy/runtime_env/archive/usage-month-enable-5.retirement.json).
+It was introduced by upstream commit `99cdcf536b8253f3d65f333d9ac47157d1a51d54`
+on 2026-11-07 and archived from source HEAD
+`0298ad6e19a5d981f7c43fd017c329b1f17e17a4`. It is **retired**, outside composer
+inputs, and **must not be applied**. There is no current pending activation packet.
+Its historical proposal would restrict backend/integration from 100 to 5 and
+add backfill readers from 0 to 5, leaving sync at 100/100; the derived projection
+pump would follow integration. That is not a one-account request sampler.
 
-```sh
-git apply --check backend/deploy/runtime_env/pending/usage-month-enable-5.patch
-git apply backend/deploy/runtime_env/pending/usage-month-enable-5.patch
-python backend/deploy/compose_runtime_env.py
-```
-
-Re-review against current main if the patch no longer applies. Activation is a
-separate reviewed config commit and release; neither is performed by this PR.
-The runbook's clean two-hour gate precedes any lead expansion from 5 to 100.
-Rollback changes only these six percentages back to 0 and recomposes, preserving
-epochs, backend-sync, and all other levers. No savings are claimed by qualification.
+Retirement changes no percentage, epoch, TTL, accounting code or qualifier.
+The served-defaults fixture pins the entire current source lever maps, including
+unrelated levers; refreshing that snapshot does not qualify live serving.
+Any future rollout or rollback needs a new reviewed configuration/release with
+current literal preimages and artifact-bound qualification, not this stale packet.
+No savings are claimed by qualification or retirement.
 
 ## Attribution and expected economics
 
