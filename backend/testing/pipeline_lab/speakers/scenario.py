@@ -150,6 +150,14 @@ class ScenarioSpeakers:
     def register_unit(self, unit: LabUnit) -> None:
         self.units[unit.item.segment_id] = unit
 
+    def source_files(self, uid: str, recording_id: str) -> list[dict]:
+        from testing.pipeline_lab.speakers.source_fixture import seed_source_files
+
+        units = [u for u in self.units.values() if u.receipt_conversation_id == recording_id]
+        files = seed_source_files(uid, recording_id, units)
+        self._count('canonical_source_seed')
+        return files
+
     # ---- gallery ---------------------------------------------------------------------------------
 
     def seed_gallery(self, uid: str, now: datetime) -> dict[str, Any]:
@@ -202,6 +210,80 @@ class ScenarioSpeakers:
         from utils.conversations import final_pass_batch, speaker_resolution
 
         speakers = self
+        from testing.pipeline_lab.speakers.source_fixture import install_pages
+        from utils.conversations import speaker_source_adapter
+
+        install_pages(stack)
+        from database import speaker_source_fence
+
+        from utils.conversations.speaker_source_reader import SpeakerSourceReader
+        from utils.conversations import speaker_source_integration
+        from utils.conversations.speaker_source_inventory import SpeakerSourceInventory
+        original_window = SpeakerSourceInventory.authorize_window
+        original_covers = speaker_source_integration._covers
+
+        def authorize_window(inventory, *args, **kwargs):
+            try:
+                result = original_window(inventory, *args, **kwargs)
+            except Exception as error:
+                reason = speaker_resolution._source_refusal_reason(error) or type(error).__name__
+                speakers._count('source_window_refused_' + reason)
+                raise
+            speakers._count('source_window_authorized')
+            return result
+
+        def covers(*args, **kwargs):
+            result = original_covers(*args, **kwargs)
+            speakers._count('source_coverage_accepted' if result else 'source_coverage_refused')
+            return result
+
+        stack.enter_context(patch.object(SpeakerSourceInventory, 'authorize_window', authorize_window))
+        stack.enter_context(patch.object(speaker_source_integration, '_covers', covers))
+        original_authorize = speaker_source_integration.authorize_placements
+
+        def authorize_placements(inventory, placements, segments):
+            result = original_authorize(inventory, placements, segments)
+            speakers._count('source_batch_scoped_segments', sum((s.speaker_id_scope or '').startswith('final:batch:') for s in segments))
+            speakers._count('source_timing_batch_segments', sum((s.provider_speaker or {}).get('timing_store') == 'batch' for s in segments))
+            speakers._count('source_timing_sync_segments', sum((s.provider_speaker or {}).get('timing_store') == 'sync' for s in segments))
+            speakers._count('source_placement_store_batch', sum(p.store == 'batch' for p in placements.values()))
+            speakers._count('source_placement_store_sync', sum(p.store == 'sync' for p in placements.values()))
+            speakers._count('source_placement_store_none', sum(p.store is None for p in placements.values()))
+            speakers._count('source_placements', len(placements))
+            speakers._count('source_placements_with_window', sum(p.window is not None for p in placements.values()))
+            speakers._count('source_authorized_windows', len(result))
+            return result
+
+        stack.enter_context(patch.object(speaker_source_integration, 'authorize_placements', authorize_placements))
+        original_read = SpeakerSourceReader.read
+
+        def read(reader, *args, **kwargs):
+            result = original_read(reader, *args, **kwargs)
+            speakers._count('source_authorized_clips_read', len(result))
+            return result
+
+        stack.enter_context(patch.object(SpeakerSourceReader, 'read', read))
+        original_validate = speaker_source_fence.validate_in_transaction
+
+        def validate_in_transaction(*args, **kwargs):
+            result = original_validate(*args, **kwargs)
+            speakers._count('source_publication_fence_validated')
+            return result
+
+        stack.enter_context(patch.object(speaker_source_fence, 'validate_in_transaction', validate_in_transaction))
+        original_prepare = speaker_source_adapter.prepare_sources
+
+        def prepare_sources(*args, **kwargs):
+            try:
+                result = original_prepare(*args, **kwargs)
+            except Exception as error:
+                reason = speaker_resolution._source_refusal_reason(error) or type(error).__name__
+                speakers._count('source_prepare_refused_' + reason)
+                raise
+            speakers._count('source_prepare_success')
+            return result
+
+        stack.enter_context(patch.object(speaker_source_adapter, 'prepare_sources', prepare_sources))
 
         def load_reference(
             store: Any, uid: str, unit: str, conversation_id: str, *, read_budget: Any = None, source_ids: Any = ()
@@ -288,6 +370,8 @@ class SpeakerScoring:
     label: str  # the recording the truth is on
     final_pass: list = field(default_factory=list)  # the run's run_batch_final_pass outcomes (shared list)
 
+    source_counts: dict = field(default_factory=dict)  # shared observational counters, never authority
+
     @classmethod
     def for_scenario(cls, scenario: Any, prepared: Mapping[str, Any]) -> 'SpeakerScoring':
 
@@ -335,6 +419,9 @@ class SpeakerScoring:
         )  # fmt: skip
         return {
             **{key: card[key] for key in keys},
+            'source_authority': int(
+                verified_source_path(self.source_counts, self.final_pass)
+            ),
             'owner_words': card['owner_claimed'],
             'words': card['words'],
             'voices': card['predicted_voices'],
@@ -351,3 +438,10 @@ class SpeakerScoring:
 def _display_name(label: str) -> str:
     """A synthetic display name from the gallery label (``person-a`` -> ``Person A``)."""
     return ' '.join(part.capitalize() for part in label.replace('_', '-').split('-') if part) or label
+
+
+def verified_source_path(counts, final_pass):
+    """Reporting only: successful real reads + fence, and absence of legacy final pass."""
+    return all(counts.get(key, 0) > 0 for key in (
+        'source_prepare_success', 'source_authorized_clips_read', 'source_publication_fence_validated'
+    )) and not final_pass

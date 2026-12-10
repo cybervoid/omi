@@ -248,7 +248,7 @@ DEADLINE_ENTRIES = {
         # The reviewed orphan owner stamps the same bounded Home hold in its
         # canonical registration transaction, without finalization fanout.
         entry(
-            'utils/conversations/lifecycle.py',
+            'utils/conversations/capture_completion.py',
             'complete_orphan_batch_capture',
             'home_transcription_pending_at',
         ),

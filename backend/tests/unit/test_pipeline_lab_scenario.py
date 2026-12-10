@@ -136,6 +136,7 @@ def test_batch_rows_name_their_capture_origin_and_session():
     parsed = load_scenario(stack.SCENARIO_DIR / 'finish_after_reconnect_late_transcript.json')
     ops = ScenarioOps.__new__(ScenarioOps)
     ops.scenario = parsed
+    ops.source_speakers = None  # This partial __new__ fixture has no enrolled source-audio peer.
     a, b = (ops._row(parsed.recording(x), created=0, status='completed') for x in 'AB')
     assert a['external_data']['recording_origin_id'] == b['external_data']['recording_origin_id']
     assert a['external_data']['recording_session_id'] != b['external_data']['recording_session_id']

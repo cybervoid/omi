@@ -1968,8 +1968,6 @@ FIELD_SITES = {
         ('_complete_unstampable_orphan_conversation_txn', 'status', "'completed'", ('status',)),
     ],
     'database/conversation_quiet_checks.py': [
-        # Dark quiet-check retirement names the orphan-repair exit; it does
-        # not terminalize the capture or create another arm site.
         ('_evaluate_quiet_check.evaluate', 'status', "'done'", ('exit', 'reason', 'status')),
         ('_evaluate_quiet_check.evaluate', 'status', "'done'", ('reason', 'status')),
         ('_evaluate_quiet_check.evaluate', 'status', "'done'", ('reason', 'status')),
@@ -1986,7 +1984,7 @@ FIELD_SITES = {
         (
             'arm_quiet_check.arm',
             'status',
-            "QUIET_CHECK_STATUS; literal aliases=[('QUIET_CHECK_STATUS', " "('waiting_quiet',))]",
+            "QUIET_CHECK_STATUS; literal aliases=[('QUIET_CHECK_STATUS', ('waiting_quiet',))]",
             (
                 'conversation_id',
                 'created_at',
@@ -2000,6 +1998,16 @@ FIELD_SITES = {
                 'updated_at',
             ),
         ),
+        ('complete_raw_quiet_check.close', 'status', "'not_raw'", ('status',)),
+        ('complete_raw_quiet_check.close', 'status', "'not_raw'", ('status',)),
+        ('complete_raw_quiet_check.close', 'status', "'quiet_done'", ('reconcile_after_at', 'status', 'updated_at')),
+        ('complete_raw_quiet_check.close', 'status', "'raw_completed'", ('conversation_id', 'status', 'uid')),
+        ('complete_raw_quiet_check.close', 'status', "'raw_fenced'", ('status',)),
+        ('complete_raw_quiet_check.close', 'status', "'raw_fenced'", ('status',)),
+        ('complete_raw_quiet_check.close', 'status', "'raw_fenced'", ('status',)),
+        ('complete_raw_quiet_check.close', 'status', "'raw_fenced'", ('status',)),
+        ('complete_raw_quiet_check.close', 'status', "'stale'", ('status',)),
+        ('complete_raw_quiet_check.close.defer', 'status', "'deferred'", ('status',)),
     ],
     'database/conversation_tombstones.py': [
         ('accept_deletion.body', 'status', "'completed'", ('status',)),
@@ -3617,7 +3625,7 @@ FIELD_SITES = {
             ),
         ),
     ],
-    'utils/conversations/lifecycle.py': [
+    'utils/conversations/capture_completion.py': [
         # Reviewed orphan completion: one in-memory relevance snapshot and
         # one persisted patch with bounded Home-pending metadata.
         (
@@ -4895,7 +4903,7 @@ KNOWN_TERMINAL_WRITERS = {
         ('database/no_speech_terminal.py', '_close_txn'): 'unclassified',
         ('utils/conversations/late_meeting_notes.py', 'refresh_notes_after_evidence'): 'unclassified',
         ('utils/conversations/lifecycle.py', 'complete'): 'owner',
-        ('utils/conversations/lifecycle.py', 'complete_orphan_batch_capture'): 'owner',
+        ('utils/conversations/capture_completion.py', 'complete_orphan_batch_capture'): 'owner',
         ('utils/conversations/lifecycle.py', 'fail_and_discard_processing'): 'owner',
         ('utils/conversations/lifecycle.py', 'transition'): 'owner',
         ('utils/conversations/process_conversation.py', '_store_budget_waiting'): 'unclassified',

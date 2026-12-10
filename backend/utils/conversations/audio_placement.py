@@ -25,6 +25,7 @@ import time
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from fractions import Fraction
 from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
 from config.batch_conversation_speakers import BATCH_CONVERSATION_SCOPE
@@ -446,6 +447,10 @@ def locate(
     if all_sync:
         if not _union_covers(contributors, start_f, end_f):
             return AudioPlacement(None, 'untrusted_clock')
+        window = _file_clock_window(conversation.get('started_at'), start, end)
+        if window is None:
+            return AudioPlacement(None, 'invalid_window')
+        abs_start, abs_end = window
         index = coverage if coverage is not None else prepare_audio_coverage(conversation.get('audio_files'))
         if index.validated and index.ambiguous(abs_start, abs_end):
             return AudioPlacement(None, 'untrusted_clock')
@@ -471,6 +476,30 @@ def locate(
             return AudioPlacement(None, 'untrusted_clock')
         return AudioPlacement(window, 'capture_span')
     return AudioPlacement(None, 'untrusted_clock')
+
+
+def _file_clock_window(origin: Any, start: float, end: float) -> Optional[Tuple[float, float]]:
+    """Compose declared file-clock coordinates exactly, then convert each endpoint once.
+
+    Numeric seconds use their round-trip decimal representation, as on the wire.
+    Datetimes retain their declared UTC microseconds before epoch conversion. No
+    interval, sample rate or authorization cap participates in this arithmetic.
+    Only the proven upload-clock branch calls this helper; it grants no trust.
+    """
+    try:
+        if isinstance(origin, str):
+            origin = datetime.fromisoformat(origin.strip().replace('Z', '+00:00'))
+        if isinstance(origin, datetime):
+            origin = origin if origin.tzinfo else origin.replace(tzinfo=timezone.utc)
+            delta = origin.astimezone(timezone.utc) - datetime(1970, 1, 1, tzinfo=timezone.utc)
+            seconds = Fraction(delta.days * 86400 + delta.seconds) + Fraction(delta.microseconds, 1000000)
+        else:
+            seconds = Fraction(str(origin))
+        a = float(seconds + Fraction(str(start)))
+        b = float(seconds + Fraction(str(end)))
+        return (a, b) if math.isfinite(a) and math.isfinite(b) and a < b else None
+    except (OverflowError, ValueError, ZeroDivisionError):
+        return None
 
 
 def _tokens(text: str) -> list:

@@ -7,6 +7,7 @@ so deployed code must not assume real bucket semantics
 (backend/utils/other/ARCHITECTURE.md).
 """
 
+from utils.other.encoded_audio import decode_encoded_chunk_bytes
 from utils.other.private_sync_get_metrics import Reader, object_get_reader, observed_read
 from config.refactor_modes import default_on
 from utils.other.gcs_read_reuse import (
@@ -1398,10 +1399,6 @@ def download_and_decode_chunk_blob(
                 reason='decode_failed',
                 outcome='recovered',
             )
-    ext = _get_extension_for_path(path)
-    encrypted = ext in ('opus.enc', 'enc', 'batch.enc')
-    is_opus = ext in ('opus.enc', 'opus')
-
     try:
         if metageneration is None:
             download = bucket.blob(path).download_as_bytes
@@ -1456,18 +1453,18 @@ def download_and_decode_chunk_blob(
             on_failure('missing_blob')
         return None
 
-    failure_result = 'decrypt_error' if encrypted else 'decode_error'
-    try:
-        raw_data = encryption.decrypt_audio_file(chunk_data, uid) if encrypted else chunk_data
-        failure_result = 'decode_error'
-        pcm_data = decode_opus_to_pcm(raw_data, sample_rate=sample_rate) if is_opus else raw_data
-        del raw_data
-        return align_pcm16_frames(pcm_data, path)
-    except Exception:
-        if on_failure:
-            on_failure('decode_failed')
-        log_failure(failure_result, 'opus' if is_opus else 'pcm16')
-        return None
+    return decode_encoded_chunk_bytes(
+        chunk_data,
+        path,
+        uid,
+        sample_rate,
+        on_failure=on_failure,
+        extension=_get_extension_for_path,
+        decrypt=encryption.decrypt_audio_file,
+        decode_opus=decode_opus_to_pcm,
+        align_frames=align_pcm16_frames,
+        failure_metric=log_failure,
+    )
 
 
 def download_audio_chunk_pcm(uid: str, path: str, sample_rate: int = 16000) -> bytes | None:

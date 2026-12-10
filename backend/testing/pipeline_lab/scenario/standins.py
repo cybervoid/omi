@@ -195,6 +195,17 @@ def speaker_note(block: Mapping[str, Any]) -> str:
         f'load_result x{counts.get("stand_in_load_result", 0)}, fetch_audio x{counts.get("stand_in_fetch_audio", 0)}; '
         'the store handle and runtime stage replaced).'
     )
+    if counts.get('canonical_source_seed'):
+        text += (
+            ' Source-path fixture: native upload_audio_chunks_batch wrote standard-protection PCM into the '
+            'private local storage peer; native audio_chunk_entry and finalize_audio_file_group supplied '
+            'generation/checksum/span/fingerprint metadata. The peer adapts SDK paging and stream-close '
+            'metadata/create-only semantics. No source inventory/context/reader/fence result was replaced. '
+            f'Authorized source preparations={counts.get("source_prepare_success", 0)}, '
+            f'clips read={counts.get("source_authorized_clips_read", 0)}, '
+            f'publication fence validations={counts.get("source_publication_fence_validated", 0)}. '
+            'Legacy staged-unit stand-ins are installed for cross-head compatibility but not source authority.'
+        )
     if block.get('receipts') == 'processed':
         text += (
             ' Counterfactual: the unit receipts named the conversation each speaker pass ran on. Production\'s '

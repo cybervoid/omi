@@ -6,6 +6,7 @@ import zlib
 from typing import Any
 
 from google.cloud import firestore
+from database.speaker_source_fence import SpeakerSourceReceipt
 
 from database import speaker_evidence_verification as verification
 from database._client import run_transactional
@@ -34,6 +35,7 @@ def store_evidence(
     evidence: SpeakerEvidence,
     *,
     expected_updated_at: Any = None,
+    source_fence: 'SpeakerSourceReceipt | None' = None,
     firestore_client: Any = None,
 ) -> None:
     raw = evidence.model_dump_json().encode()
@@ -51,6 +53,15 @@ def store_evidence(
         marker_present = marker.get(transaction=transaction).exists
         if marker_present:
             raise _DeletionMarkerPresent('speaker evidence account unavailable')
+        from database.speaker_source_fence import validate_in_transaction
+
+        validate_in_transaction(
+            source_fence,
+            transaction=transaction,
+            client=getattr(parent, '_client', client),
+            uid=uid,
+            conversation_id=conversation_id,
+        )
         snapshot = parent.get(transaction=transaction)
         current = snapshot.to_dict()
         if (
@@ -60,6 +71,8 @@ def store_evidence(
             raise ValueError('speaker evidence source revision changed')
         if current is None or current.get('deleted') or current.get('discarded'):
             raise ValueError('speaker evidence parent unavailable')
+        if source_fence is not None:
+            source_fence.remaining()
         transaction.set(parent.collection('speaker_evidence').document('current'), {'version': 1, 'payload': payload})
         return marker_present
 

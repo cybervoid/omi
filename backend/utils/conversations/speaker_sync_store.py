@@ -75,6 +75,7 @@ def single_store_placements(
     deadline: float,
     *,
     max_spans: int,
+    inventory_chunks=None,
 ) -> Dict[str, AudioPlacement]:
     """Windows refused for overlapping stores that their timing store alone proves."""
     if not index.validated or not index.ambiguity:
@@ -112,11 +113,14 @@ def single_store_placements(
             candidates[segment.id] = (window, store)
     if not candidates or not per_window_evidence(uid, segments) or time.monotonic() >= deadline:
         return {}
-    session = AudioChunkReadSession(uid, conversation_id)
-    session.deadline = min(session.deadline, deadline)
-    chunks = session.chunks
-    if session.limit_hit:
-        return {}
+    if inventory_chunks is None:
+        session = AudioChunkReadSession(uid, conversation_id)
+        session.deadline = min(session.deadline, deadline)
+        chunks = session.chunks
+        if session.limit_hit:
+            return {}
+    else:
+        chunks = inventory_chunks
     coverage = {
         store: _store_coverage(chunks, store, max_spans=max_spans) for store in {s for _, s in candidates.values()}
     }

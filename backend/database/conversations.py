@@ -8,6 +8,7 @@ external artifact cleanup belongs to orchestrators (backend/database/ARCHITECTUR
 backend/docs/storing-conversations.md).
 """
 
+from database.conversation_processing_notes import NotesPolicy, _quality_processing_notes
 from utils.conversations import phase_shadow
 
 from database import conversation_visibility_counts, processing_backlog, speaker_auto_enroll, capture_group_notes
@@ -44,6 +45,7 @@ from google.api_core.exceptions import AlreadyExists, Conflict, FailedPreconditi
 from database.conversation_queue_flow import stage_conversation_flow
 from utils.observability.queue_flow_transaction import track_queue_transaction
 from google.cloud import firestore
+from database.speaker_source_fence import SpeakerSourceReceipt
 from google.cloud.firestore_v1 import FieldFilter
 from prometheus_client import Counter, REGISTRY
 from threading import Lock
@@ -1871,7 +1873,7 @@ def upsert_conversation_with_lifecycle(uid: str, conversation_data: dict):
             if existing.get('user_overview'):
                 write_data.setdefault('structured', {})['overview'] = existing['user_overview']
 
-            _quality_processing_notes(uid, write_data, existing)
+            _quality_processing_notes(uid, write_data, existing, policy=_notes_policy())
             _reapply_current_manual_assignments(uid, write_data, existing)
             plan = None
             if multipart:
@@ -1904,7 +1906,7 @@ def upsert_conversation_with_lifecycle(uid: str, conversation_data: dict):
         if idle_automatic:
             return
         write_data.setdefault('has_photos', False)
-        _quality_processing_notes(uid, write_data, {})
+        _quality_processing_notes(uid, write_data, {}, policy=_notes_policy())
         _stage_notes_identity(transaction, user_ref, write_data, {})
         filter_processing_write(transaction, user_ref, write_data)
         _offload_processing_transcript(uid, write_data)
@@ -1937,53 +1939,25 @@ def upsert_conversation_with_lifecycle(uid: str, conversation_data: dict):
     _sync_conversation_search_index(uid, conversation_data['id'])
 
 
-def _quality_processing_notes(uid: str, data: dict, existing: Mapping[str, Any]) -> None:
-    generated = data.get('structured')
-    if not isinstance(generated, dict) or data.get('discarded'):
-        return
-    user_title = effective_user_title(existing.get('user_title'))
-    prior = title_for_stability(existing)
-    if user_title is None and not valid_title(prior) and notes_pending(generated):
-        # A capture stub or raw completion has no notes to title. A fallback
-        # title here would present the row as finished and keep the batch
-        # projection from registering its first-summary obligation. A stored
-        # stand-in (server minimum) stays; a stored placeholder is cleared.
-        stored = existing.get('structured')
-        stored_title = stored.get('title') if isinstance(stored, Mapping) else None
-        # Same sanitization as generated notes (unsafe narration, quality flags). A
-        # usable stand-in title keeps the policy from recording a title fallback
-        # for a row that never had notes; the real title is set just below.
-        cleaned = clean_structured({**generated, 'title': PENDING_TITLE_STAND_IN})
-        cleaned['title'] = stored_title if valid_title(stored_title) else ''
-    elif user_title is not None:
-        cleaned = clean_structured(generated)
-        cleaned['title'] = user_title
-    else:
-        cleaned = clean_structured(generated)
-        units = data.get('content_word_units')
-        if units is None:
-            units = content_units(data.get('transcript_segments', []))
-        cleaned['title'], reason = stable_title(
-            prior,
-            cleaned['title'],
-            previous_units=existing.get('title_content_units') or 0,
-            current_units=units,
-        )
-        if units or existing.get('title_content_units'):
-            data['title_content_units'] = title_basis(existing.get('title_content_units'), units, reason)
-        if reason:
-            data['title_change_reason'] = reason
-            data['title_changed_at'] = datetime.now(timezone.utc)
-    if existing.get('user_overview'):
-        cleaned['overview'] = existing['user_overview']
-    data['structured'] = cleaned
-    # Every account: when a derived row first got a valid title, set once by the write that brings it.
-    data.update(v3_metrics.first_title_stamp(existing, data, datetime.now(timezone.utc)))
-    if data.get(NOTES_OUTPUT_HASH):
-        document_path = '/'.join(('users', uid, 'conversations', str(data['id'])))
-        parsed = parse_payload_strict(Structured, cleaned, document_path=document_path)
-        data[NOTES_OUTPUT_HASH] = output_fingerprint(parsed)
-    data.update(stamp_home_display(uid, {**existing, **data}, 'conversation'))
+def _notes_policy():
+    return NotesPolicy(
+        datetime,
+        timezone,
+        effective_user_title,
+        title_for_stability,
+        valid_title,
+        notes_pending,
+        clean_structured,
+        content_units,
+        stable_title,
+        title_basis,
+        stamp_home_display,
+        output_fingerprint,
+        parse_payload_strict,
+        v3_metrics,
+        NOTES_OUTPUT_HASH,
+        PENDING_TITLE_STAND_IN,
+    )
 
 
 @set_data_protection_level(data_arg_name='conversation_data')
@@ -2001,6 +1975,7 @@ def persist_processing_result_with_lifecycle(
     smart_merge_refresh: tuple[int, str] | None = None,
     expected_capture_group: tuple[str, int] | None = None,
     capture_group_notes_refresh: tuple[str, str] | None = None,
+    source_fence: 'SpeakerSourceReceipt | None' = None,
 ) -> bool:
     """Merge a processor result into its conversation.
 
@@ -2052,6 +2027,15 @@ def persist_processing_result_with_lifecycle(
         first_completed = False
         notes_refresh_state_write = None
         ledger_stages = ()
+        from database.speaker_source_fence import validate_in_transaction
+
+        validate_in_transaction(
+            source_fence,
+            transaction=transaction,
+            client=getattr(conversation_ref, '_client', db),
+            uid=uid,
+            conversation_id=conversation_data['id'],
+        )
         write_data = copy.deepcopy(conversation_data)
         idle_automatic = write_data.pop('_idle_automatic', False)
         write_data.pop('idle_backlog', None)
@@ -2084,13 +2068,17 @@ def persist_processing_result_with_lifecycle(
         multipart = transcript_multipart.is_multipart(existing.get('transcript_segments'))
         if multipart and existing.get('is_locked'):
             return declined('locked', transient=True)
+        # Every completion, including unchanged multipart and ordinary inline,
+        # must conflict with a concurrent account deletion on THIS writer's plane.
+        marker = account_deletion_document(uid, firestore_client=getattr(conversation_ref, '_client', db)).get(
+            transaction=transaction
+        )
+        if account_deletion_marker_blocks_access(
+            marker_exists=marker.exists, raw_status=(marker.to_dict() or {}).get('wipe_status')
+        ):
+            return declined('deleted')
         handback = current_handback()
         if handback is not None:
-            marker = account_deletion_document(uid, firestore_client=db).get(transaction=transaction)
-            if account_deletion_marker_blocks_access(
-                marker_exists=marker.exists, raw_status=(marker.to_dict() or {}).get('wipe_status')
-            ):
-                return declined('deleted')
             if (
                 user_ref.collection('deleted_conversations')
                 .document(conversation_data['id'])
@@ -2253,7 +2241,7 @@ def persist_processing_result_with_lifecycle(
         if existing.get('user_overview'):
             write_data.setdefault('structured', {})['overview'] = existing['user_overview']
 
-        _quality_processing_notes(uid, write_data, existing)
+        _quality_processing_notes(uid, write_data, existing, policy=_notes_policy())
 
         structured = write_data.get('structured')
         if existing.get('v3_rederive_live_run') and isinstance(structured, dict):
@@ -2266,6 +2254,8 @@ def persist_processing_result_with_lifecycle(
                 structured['events'] = stored.get('events', [])
 
         _reapply_current_manual_assignments(uid, write_data, existing)
+        if source_fence is not None:
+            source_fence.remaining()
         plan = None
         if multipart:
             try:
@@ -2337,6 +2327,8 @@ def persist_processing_result_with_lifecycle(
         # merge_result may restore a stored outline to an empty processing write.
         has_summary = write_data.get('summary_output_present')
         summary_receipt = summary_delivery.merge_result(existing, write_data, uid)
+        if source_fence is not None:
+            source_fence.remaining()
         stage_conversation_flow(transaction, existing, write_data)
         if has_summary and v3_metrics.first_summary_store(existing):
             write_data[v3_metrics.FIRST_SUMMARY_STORED_FIELD] = True

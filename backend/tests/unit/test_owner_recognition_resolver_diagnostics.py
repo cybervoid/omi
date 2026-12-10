@@ -1,6 +1,7 @@
 """Pass-local resolver summaries observe the real refusal paths without changing policy."""
 
 import copy
+from types import SimpleNamespace
 
 import pytest
 
@@ -45,7 +46,17 @@ def test_unavailable_resolver_refusal_is_attributable_with_zero_comparisons(env,
     _install_audio(monkeypatch, [0, 1] * 4, offset=180.0)
     conversation = _capture_shifted_conversation([0, 1] * 4, manifest=gate != 'no_proven_window')
     if gate == 'placement_deadline':
-        monkeypatch.setenv('CONVERSATION_SPEAKER_RESOLUTION_BUDGET_SECONDS', '0')
+        monkeypatch.setenv('CONVERSATION_SPEAKER_RESOLUTION_BUDGET_SECONDS', '45')
+        clock = [stage.time.monotonic()]
+        prepare = stage.prepare_audio_coverage
+
+        def prepared_then_expired(*args, **kwargs):
+            result = prepare(*args, **kwargs)
+            clock[0] += 46.0
+            return result
+
+        monkeypatch.setattr(stage, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+        monkeypatch.setattr(stage, 'prepare_audio_coverage', prepared_then_expired)
     if gate == 'global_manifest_ambiguity':
         duplicate = conversation.audio_files[0].model_copy(deep=True)
         duplicate.id = 'duplicate'
@@ -126,3 +137,10 @@ def test_preexisting_malformed_metadata_cannot_block_resolver(env, monkeypatch):
     monkeypatch.setattr(diagnostics.contract, 'normalize', lambda *args: (_ for _ in ()).throw(ValueError('codec')))
     assert stage.resolve_speakers_for_processing('u', conversation)
     assert conversation.speaker_resolution.status == 'capture'
+
+
+@pytest.mark.parametrize('raw', ['0', '-1', 'nan', 'inf'])
+def test_invalid_resolution_budget_is_not_an_exhausted_placement_budget(monkeypatch, raw):
+    monkeypatch.setenv('CONVERSATION_SPEAKER_RESOLUTION_BUDGET_SECONDS', raw)
+    with pytest.raises(ValueError, match='invalid_speaker_resolution_budget'):
+        stage._resolution_budget_policy()

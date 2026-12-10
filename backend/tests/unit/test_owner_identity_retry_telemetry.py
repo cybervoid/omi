@@ -452,7 +452,15 @@ def test_actual_inventory_proof_primary_reason_and_unchanged_io(env, monkeypatch
     baseline_reads = list(reads)
     reads.clear()
     with telemetry.identity_pass('late'):
-        result = stage._verified_read_session('u1', conv, files, conv.transcript_segments, placements, float('inf'))
+        result = stage._verified_read_session(
+            'u1',
+            conv,
+            files,
+            conv.transcript_segments,
+            placements,
+            float('inf'),
+            ops=stage._audio_ops(),
+        )
         assert telemetry.resolver_trace().reason == reason
     assert result is None and baseline is None
     if failure == 'window':

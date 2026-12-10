@@ -122,7 +122,9 @@ class RegistryFixture(unittest.TestCase):
         spec.loader.exec_module(guard)
         cohort = flag("BATCH_LIVE_STT_RETIRE_PERCENT", notes="Nested batch cohort")
         for default_on in (True, False):
-            self.write("backend/config/policy/kill_switches.py", f"KILL_SWITCHES = {{'EXAMPLE_ENABLED': {default_on!r}}}\n")
+            self.write(
+                "backend/config/policy/kill_switches.py", f"KILL_SWITCHES = {{'EXAMPLE_ENABLED': {default_on!r}}}\n"
+            )
             for lifecycle in ("ops_kill", "config_switch", "rollout", "experiment"):
                 with self.subTest(default_on=default_on, lifecycle=lifecycle):
                     self.write("config/feature-flags.yaml", self.yaml([flag(lifecycle=lifecycle), cohort]))
@@ -310,7 +312,12 @@ class RegistryFixture(unittest.TestCase):
         subprocess.run(["git", "update-ref", "refs/remotes/origin/main", base], cwd=self.root, check=True)
         self.write(path, "REGION_HEADER = 'X-Omi-Region'\n\n\n" + source)
         self.assertEqual("", self.delta_errors())
-        self.write(path, "REGION_HEADER = 'X-Omi-Region'\n\n\n" + source + "\n\ndef again(policy):\n    return policy.enabled('EXAMPLE_ENABLED')\n")
+        self.write(
+            path,
+            "REGION_HEADER = 'X-Omi-Region'\n\n\n"
+            + source
+            + "\n\ndef again(policy):\n    return policy.enabled('EXAMPLE_ENABLED')\n",
+        )
         self.assertIn("overdue beyond the 7-day grace: EXAMPLE_ENABLED", self.delta_errors())
 
     def test_added_reader_can_resolve_from_an_edited_constant(self) -> None:
@@ -537,6 +544,22 @@ class RegistryFixture(unittest.TestCase):
             flag("KILL_ENABLED", lifecycle="ops_kill", decision="keep"),
         ]
         self.assertEqual({"tester": 2}, owner_backlog({"flags": rows}))
+
+    def test_explicit_base_does_not_require_origin_main(self) -> None:
+        self.overdue_base()
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.root, text=True).strip()
+        subprocess.run(["git", "update-ref", "-d", "refs/remotes/origin/main"], cwd=self.root, check=True)
+        errors, _ = check(self.root, check_render=False, as_of=date(2026, 11, 10), base_ref=base)
+        self.assertEqual(errors, [])
+
+    def test_explicit_base_still_rejects_touched_overdue_row(self) -> None:
+        self.overdue_base()
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.root, text=True).strip()
+        registry = load_registry(self.root / "config/feature-flags.yaml")
+        registry["flags"][0]["summary"] = "Changed overdue gate"
+        self.write("config/feature-flags.yaml", self.yaml(registry["flags"]))
+        errors, _ = check(self.root, check_render=False, as_of=date(2026, 11, 10), base_ref=base)
+        self.assertTrue(any("overdue" in error or "ruling" in error for error in errors), errors)
 
     def test_gate_uses_merge_base_not_origin_main_tip(self) -> None:
         rows = self.backlog_base()
@@ -805,13 +828,22 @@ class RegistryFixture(unittest.TestCase):
         return "\n".join(validate_registry({"flags": [entry], "ignore": [], "retired": []}, root=self.root))
 
     def test_new_mode_row_requires_shadow_block(self) -> None:
-        entry = flag("NEW_PATH_MODE", created="2026-11-28", review_by="2026-12-10", ramp=ramp_plan(done_by="2026-12-10"))
+        entry = flag(
+            "NEW_PATH_MODE", created="2026-11-28", review_by="2026-12-10", ramp=ramp_plan(done_by="2026-12-10")
+        )
         self.assertIn("shadow is required", self._shadow_errors(entry))
-        older = flag("OLD_PATH_MODE", created="2026-11-27", review_by="2026-12-10", ramp=ramp_plan(done_by="2026-12-10"))
+        older = flag(
+            "OLD_PATH_MODE", created="2026-11-27", review_by="2026-12-10", ramp=ramp_plan(done_by="2026-12-10")
+        )
         self.assertNotIn("shadow is required", self._shadow_errors(older))
         killed = flag("DEAD_PATH_MODE", created="2026-11-28", review_by="2026-12-10", decision="kill")
         self.assertNotIn("shadow is required", self._shadow_errors(killed))
-        direct = flag("NEW_THING_SHADOW_ENABLED", created="2026-11-28", review_by="2026-12-10", ramp=ramp_plan(done_by="2026-12-10"))
+        direct = flag(
+            "NEW_THING_SHADOW_ENABLED",
+            created="2026-11-28",
+            review_by="2026-12-10",
+            ramp=ramp_plan(done_by="2026-12-10"),
+        )
         self.assertNotIn("shadow is required", self._shadow_errors(direct))
         direct["shadow"] = {"readout_by": "2026-12-01", "metric": "omi_thing_total"}
         self.assertIn("only for config.refactor_modes", self._shadow_errors(direct))
@@ -840,14 +872,15 @@ class RegistryFixture(unittest.TestCase):
             shadow={"readout_by": "2026-12-10", "metric": "omi_new_path_agree_total"},
         )
         registry = {"flags": [entry], "ignore": [], "retired": []}
-        self.assertEqual(
-            {"NEW_PATH_LEGACY_MODE": "2026-12-17", "NEW_PATH_MODE": "2026-12-17"}, shadow_expiry(registry)
-        )
+        self.assertEqual({"NEW_PATH_LEGACY_MODE": "2026-12-17", "NEW_PATH_MODE": "2026-12-17"}, shadow_expiry(registry))
         self.write_flags([entry])
         self.write("backend/service.py", "import os\nos.getenv('NEW_PATH_MODE')\nos.getenv('NEW_PATH_LEGACY_MODE')\n")
         errors, _ = check(self.root, check_render=False, as_of=date(2026, 11, 28))
         self.assertIn("shadow expiry table drift", "\n".join(errors))
-        self.write("backend/config/shadow_expiry.py", render_shadow_expiry(load_registry(self.root / "config/feature-flags.yaml")))
+        self.write(
+            "backend/config/shadow_expiry.py",
+            render_shadow_expiry(load_registry(self.root / "config/feature-flags.yaml")),
+        )
         errors, _ = check(self.root, check_render=False, as_of=date(2026, 11, 28))
         self.assertNotIn("shadow expiry table drift", "\n".join(errors))
 
@@ -919,7 +952,9 @@ class RegistryFixture(unittest.TestCase):
         self.write("config/feature-flags.yaml", self.yaml([flag(review_by="2026-10-13")]))
         errors, warnings = check(self.root, check_render=False, as_of=date(2026, 10, 20))
         self.assertEqual(errors, [])
-        self.assertTrue(any("within the 7-day grace: EXAMPLE_ENABLED (due 2026-10-13, owner tester)" in w for w in warnings))
+        self.assertTrue(
+            any("within the 7-day grace: EXAMPLE_ENABLED (due 2026-10-13, owner tester)" in w for w in warnings)
+        )
         errors, _ = check(self.root, check_render=False, as_of=date(2026, 10, 21))
         self.assertIn("review overdue beyond the 7-day grace: EXAMPLE_ENABLED", "\n".join(errors))
 
@@ -940,7 +975,8 @@ class RegistryFixture(unittest.TestCase):
         errors, _ = check(self.root, check_render=False, as_of=date(2026, 11, 23))
         self.assertIn(
             "review overdue beyond the 7-day grace: EXAMPLE_ENABLED (due 2026-11-15, owner tester): "
-            "ramp, retire, or add one extension", errors
+            "ramp, retire, or add one extension",
+            errors,
         )
 
     def test_ramp_deadline_uses_same_extension_and_grace(self) -> None:
@@ -948,10 +984,13 @@ class RegistryFixture(unittest.TestCase):
         self.write_flags([row])
         self.assertEqual([], check(self.root, check_render=False, as_of=date(2026, 11, 8))[0])
         errors, _ = check(self.root, check_render=False, as_of=date(2026, 11, 9))
-        self.assertEqual([
-            "ramp overdue beyond the 7-day grace: EXAMPLE_ENABLED (done_by 2026-11-01, owner tester): "
-            "ramp, retire, or add one extension"
-        ], errors)
+        self.assertEqual(
+            [
+                "ramp overdue beyond the 7-day grace: EXAMPLE_ENABLED (done_by 2026-11-01, owner tester): "
+                "ramp, retire, or add one extension"
+            ],
+            errors,
+        )
         self.write_flags([dict(row, extension=extension())])
         self.assertEqual([], check(self.root, check_render=False, as_of=date(2026, 11, 22))[0])
         errors, _ = check(self.root, check_render=False, as_of=date(2026, 11, 23))
@@ -967,9 +1006,12 @@ class RegistryFixture(unittest.TestCase):
                 self.write_flags([row])
                 self.assertEqual([], check(self.root, check_render=False, as_of=date(2026, 11, 8))[0])
                 errors, _ = check(self.root, check_render=False, as_of=date(2026, 11, 9))
-                self.assertEqual([
-                    f"EXAMPLE_ENABLED decided {decision} but code still reads it (due 2026-11-01): retire the code path"
-                ], errors)
+                self.assertEqual(
+                    [
+                        f"EXAMPLE_ENABLED decided {decision} but code still reads it (due 2026-11-01): retire the code path"
+                    ],
+                    errors,
+                )
 
     def test_extension_schema_rejects_invalid_dates_reason_and_lane(self) -> None:
         cases = [
@@ -989,9 +1031,13 @@ class RegistryFixture(unittest.TestCase):
         ]
         for value, message in cases:
             with self.subTest(value=value):
-                errors = validate_registry({"flags": [flag(extension=value)], "ignore": [], "retired": []}, root=self.root)
+                errors = validate_registry(
+                    {"flags": [flag(extension=value)], "ignore": [], "retired": []}, root=self.root
+                )
                 self.assertIn(message, "\n".join(errors))
-        self.assertEqual([], validate_registry({"flags": [flag(extension=extension())], "ignore": [], "retired": []}, root=self.root))
+        self.assertEqual(
+            [], validate_registry({"flags": [flag(extension=extension())], "ignore": [], "retired": []}, root=self.root)
+        )
 
     def test_second_extension_or_removal_is_refused_against_base(self) -> None:
         rows = self.backlog_base(count=1, extension=extension())
@@ -1014,7 +1060,9 @@ class RegistryFixture(unittest.TestCase):
         ):
             with self.subTest(changes=changes):
                 self.write_flags([dict(rows[0], **changes)])
-                self.assertIn(f"{key}: due date moved later without an extension; add extension: instead", self.errors())
+                self.assertIn(
+                    f"{key}: due date moved later without an extension; add extension: instead", self.errors()
+                )
         self.write_flags([dict(rows[0], extension=extension())])
         self.assertEqual([], self.errors())
 
@@ -1113,8 +1161,13 @@ class RegistryFixture(unittest.TestCase):
     def test_new_rows_with_account_owner_tokens_are_refused(self) -> None:
         rows = self.backlog_base(count=1, owner="auditfix")
         for owner in (
-            "  DAZHENG (backend) ", "dazheng / auditfix", "auditfix,dazheng",
-            "auditfix and dazheng", "auditfix & dazheng", "auditfix+dazheng", "auditfix|dazheng",
+            "  DAZHENG (backend) ",
+            "dazheng / auditfix",
+            "auditfix,dazheng",
+            "auditfix and dazheng",
+            "auditfix & dazheng",
+            "auditfix+dazheng",
+            "auditfix|dazheng",
         ):
             for lifecycle in ("rollout", "ops_kill", "config_switch"):
                 with self.subTest(owner=owner, lifecycle=lifecycle):
@@ -1139,9 +1192,13 @@ class RegistryFixture(unittest.TestCase):
     def test_owner_tokens_preserve_multiword_lanes_and_deduplicate(self) -> None:
         self.assertEqual(
             ("auditfix", "two-lane lead", "backlog-refactor", "omi-pipeline"),
-            owner_tokens(" AUDITFIX (sweep) / two-lane lead, backlog-refactor & omi-pipeline + AUDITFIX | auditfix AND auditfix "),
+            owner_tokens(
+                " AUDITFIX (sweep) / two-lane lead, backlog-refactor & omi-pipeline + AUDITFIX | auditfix AND auditfix "
+            ),
         )
-        self.assertEqual(("candy lane", "research-and-development"), owner_tokens("candy lane/research-and-development"))
+        self.assertEqual(
+            ("candy lane", "research-and-development"), owner_tokens("candy lane/research-and-development")
+        )
 
     def test_shared_debt_counts_once_for_each_distinct_lane(self) -> None:
         rows = [flag(owner="auditfix / backlog-refactor / AUDITFIX"), flag("OTHER_ENABLED", owner="backlog-refactor")]
@@ -1152,7 +1209,9 @@ class RegistryFixture(unittest.TestCase):
         self.write_flags(rows + [flag("NEW_ENABLED", owner="fresh and auditfix")])
         self.assertIn("NEW_ENABLED: owner=auditfix had 5 unramped flags", "\n".join(self.errors()))
         rows = self.backlog_base(count=4, owner="other / auditfix")
-        self.write_flags(rows + [flag("NEW_ENABLED", owner="fresh / auditfix"), flag("ANOTHER_ENABLED", owner="auditfix, fresh")])
+        self.write_flags(
+            rows + [flag("NEW_ENABLED", owner="fresh / auditfix"), flag("ANOTHER_ENABLED", owner="auditfix, fresh")]
+        )
         self.assertIn("owner=auditfix would have 6 unramped flags", "\n".join(self.errors()))
 
     def test_unrelated_ops_kill_must_default_on_before_and_after_november_29(self) -> None:
@@ -1189,7 +1248,10 @@ class RegistryFixture(unittest.TestCase):
         with mock.patch("feature_flag_registry.OPS_KILL_DEFAULT_OFF_ALLOWLIST", {"GONE_ENABLED"}):
             self.assertEqual([], validate_registry(registry, root=self.root))
             with mock.patch("feature_flag_registry.ROOT", self.root):
-                self.assertIn("remove stale ops_kill default-off allowlist entries: GONE_ENABLED", validate_registry(registry, root=self.root))
+                self.assertIn(
+                    "remove stale ops_kill default-off allowlist entries: GONE_ENABLED",
+                    validate_registry(registry, root=self.root),
+                )
 
     def test_keep_and_with_legacy_rollouts_warn_about_lifecycle(self) -> None:
         self.write_flags([flag(decision="keep"), flag("LEGACY_ENABLED", decision="with_legacy", terminal="off")])
@@ -1240,10 +1302,12 @@ class RegistryFixture(unittest.TestCase):
         self.assertNotIn("FLAG_BUDGET_", output.getvalue())
 
     def test_due_soon_tracking_issue_creates_then_updates_same_issue(self) -> None:
-        self.write_flags([
-            flag(owner="Owner | rollout & release", review_by="2026-11-02"),
-            flag("LATER_ENABLED", owner="Another lane", review_by="2026-11-03"),
-        ])
+        self.write_flags(
+            [
+                flag(owner="Owner | rollout & release", review_by="2026-11-02"),
+                flag("LATER_ENABLED", owner="Another lane", review_by="2026-11-03"),
+            ]
+        )
         registry_url = "https://github.com/BasedHardware/omi/blob/main/backend/docs/feature-flag-registry.md"
         endpoint = "repos/BasedHardware/omi/issues"
 
@@ -1275,21 +1339,26 @@ class RegistryFixture(unittest.TestCase):
             "--paginate",
             "--slurp",
         )
-        self.assertEqual([
-            lookup,
-            mock.call(endpoint, "--method", "POST", payload={"title": TITLE, "body": body}),
-            lookup,
-            mock.call(f"{endpoint}/42", "--method", "PATCH", payload={"body": updated_body}),
-        ], api.call_args_list)
+        self.assertEqual(
+            [
+                lookup,
+                mock.call(endpoint, "--method", "POST", payload={"title": TITLE, "body": body}),
+                lookup,
+                mock.call(f"{endpoint}/42", "--method", "PATCH", payload={"body": updated_body}),
+            ],
+            api.call_args_list,
+        )
 
     def test_machine_reports_dates_counts_and_dark_age_boundaries(self) -> None:
-        self.write_flags([
-            flag("SOON_ENABLED", review_by="2026-11-02", ramp=ramp_plan(done_by="2026-11-01")),
-            flag("LATER_ENABLED", review_by="2026-11-03"),
-            flag("BOUNDARY_ENABLED", created="2026-10-18", fail="closed"),
-            flag("OPEN_ENABLED", fail="open"),
-            flag("DECIDED_ENABLED", decision="ship"),
-        ])
+        self.write_flags(
+            [
+                flag("SOON_ENABLED", review_by="2026-11-02", ramp=ramp_plan(done_by="2026-11-01")),
+                flag("LATER_ENABLED", review_by="2026-11-03"),
+                flag("BOUNDARY_ENABLED", created="2026-10-18", fail="closed"),
+                flag("OPEN_ENABLED", fail="open"),
+                flag("DECIDED_ENABLED", decision="ship"),
+            ]
+        )
         output = StringIO()
         with redirect_stdout(output):
             errors, _ = check(self.root, check_render=False, as_of=date(2026, 11, 7))
@@ -1321,9 +1390,12 @@ class RegistryFixture(unittest.TestCase):
         self.write_flags([flag(review_by="2026-11-01")])
         checker = Path(__file__).with_name("check_feature_flag_registry.py")
         import sys
+
         result = subprocess.run(
             [sys.executable, str(checker), "--root", str(self.root), "--skip-render", "--as-of", "2026-11-09"],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
         )
         self.assertEqual(1, result.returncode)
         self.assertLess(result.stdout.index("FLAG_OVERDUE_COUNT"), result.stdout.index("review overdue beyond"))

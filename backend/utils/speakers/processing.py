@@ -120,6 +120,11 @@ def _roster(uid: str, conversation: Any) -> list[dict]:
     return unique_roster(candidates)
 
 
+def cancel(token):
+    """Release local collection without publishing evidence or projecting labels."""
+    _current.reset(token)
+
+
 def finish(token, uid: str, conversation: Any, receipt: Any) -> None:
     current = _current.get()
     _current.reset(token)

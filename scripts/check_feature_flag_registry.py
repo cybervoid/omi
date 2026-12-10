@@ -67,11 +67,11 @@ def normalize_owner(owner: str) -> str:
 
 def owner_tokens(owner: str) -> tuple[str, ...]:
     """Split shared owners into distinct normalized lanes, preserving multiword names."""
-    return tuple(dict.fromkeys(
-        token.strip()
-        for token in re.split(r"[/,&+|]|\s+and\s+", normalize_owner(owner))
-        if token.strip()
-    ))
+    return tuple(
+        dict.fromkeys(
+            token.strip() for token in re.split(r"[/,&+|]|\s+and\s+", normalize_owner(owner)) if token.strip()
+        )
+    )
 
 
 def owner_backlog(registry: dict[str, Any], as_of: date | None = None) -> Counter[str]:
@@ -146,7 +146,9 @@ def added_read_keys(root: Path, base: str, reads: list[Read], known: set[str]) -
             ).get_matching_blocks()
             for offset in range(count)
         }
-        existing = Counter((read.key, read.line) for read in extract_file_reads(old_path, previous, known, scan_all=True))
+        existing = Counter(
+            (read.key, read.line) for read in extract_file_reads(old_path, previous, known, scan_all=True)
+        )
         for read in current_reads:
             identity = (read.key, matching_lines.get(read.line))
             if existing[identity]:
@@ -320,7 +322,9 @@ def budget_deadlines(root: Path, current_date: date) -> tuple[list[dict[str, str
     return soon, past
 
 
-def check(root: Path, *, check_render: bool = True, as_of: date | None = None) -> tuple[list[str], list[str]]:
+def check(
+    root: Path, *, check_render: bool = True, as_of: date | None = None, base_ref: str = "origin/main"
+) -> tuple[list[str], list[str]]:
     current_date = as_of or datetime.now(timezone.utc).date()
     registry_path = root / REGISTRY_PATH
     registry = load_registry(registry_path)
@@ -340,7 +344,9 @@ def check(root: Path, *, check_render: bool = True, as_of: date | None = None) -
     if expiry_path.is_file() or shadow_expiry(registry):
         current = expiry_path.read_text(encoding="utf-8") if expiry_path.is_file() else ""
         if current != render_shadow_expiry(registry):
-            errors.append(f"{SHADOW_EXPIRY_PATH}: shadow expiry table drift; regenerate with python3 scripts/render_shadow_expiry.py")
+            errors.append(
+                f"{SHADOW_EXPIRY_PATH}: shadow expiry table drift; regenerate with python3 scripts/render_shadow_expiry.py"
+            )
     flags = {entry["key"]: entry for entry in registry["flags"]}
     for key, expected in parser_defaults(root).items():
         if key in flags and flags[key]["fail"] != expected:
@@ -375,14 +381,14 @@ def check(root: Path, *, check_render: bool = True, as_of: date | None = None) -
     touched = set(flags)
     removed_baseline_rows: dict[str, Any] = {}
     try:
-        base_sha = git(root, "merge-base", "HEAD", "origin/main").strip()
+        base_sha = git(root, "merge-base", "HEAD", base_ref).strip()
         base_content = base_file(root, base_sha, REGISTRY_PATH)
         if base_content is None:
             raise ValueError(f"{REGISTRY_PATH} is absent at {base_sha}")
         base = load_base_registry(base_content)
         base_flags = {entry["key"]: entry for entry in base["flags"]}
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
-        message = f"cannot load registry at merge-base with origin/main: {error}"
+        message = f"cannot load registry at merge-base with {base_ref}: {error}"
         if baseline_path.is_file() or root == ROOT.resolve():
             errors.append(message)
         else:
@@ -524,11 +530,16 @@ def check(root: Path, *, check_render: bool = True, as_of: date | None = None) -
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, default=ROOT)
+    parser.add_argument(
+        "--base", default="origin/main", help="Reviewed target ref; deadlines still apply to touched rows"
+    )
     parser.add_argument("--skip-render", action="store_true")
     parser.add_argument("--as-of", type=date.fromisoformat, help="YYYY-MM-DD; defaults to today")
     args = parser.parse_args()
     try:
-        errors, warnings = check(args.root.resolve(), check_render=not args.skip_render, as_of=args.as_of)
+        errors, warnings = check(
+            args.root.resolve(), check_render=not args.skip_render, as_of=args.as_of, base_ref=args.base
+        )
         sys.stdout.flush()
     except (OSError, ValueError, SyntaxError, subprocess.SubprocessError) as error:
         print(f"feature-flag registry: {error}", file=sys.stderr)

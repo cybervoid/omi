@@ -4,7 +4,19 @@ Encrypted embeddings bound repeat work; missing audio abstains and manual receip
 """
 
 from __future__ import annotations
+from database.audio_timeline import COVERAGE_TOLERANCE_SECONDS
+from utils.conversations.audio_inventory import (
+    window_covered as _window_covered,
+    unreconciled_extents as _unreconciled_extents,
+)
+from utils.conversations.audio_placement import manifest_inventory as _manifest_inventory
 
+from utils.conversations.speaker_resolution_audio import (
+    AudioEvidenceOps,
+    EmbeddingDiagnostics,
+    _embed_missing,
+    _verified_read_session,
+)
 from config.transcription_final_pass import authoritative_for
 from config.batch_conversation_speakers import (
     BATCH_CONVERSATION_SCOPE,
@@ -16,20 +28,17 @@ from config.batch_conversation_speakers import (
 from utils.conversations.speaker_clips import MAX_CLIP_SECONDS, SAMPLE_RATE, verified_clip as _verified_clip
 from utils.conversations.speaker_clips import verified_speech_seconds
 from utils.conversations.speaker_embed_order import paced_clips
-from utils.conversations.speaker_sync_store import in_store, single_store_placements
+from utils.conversations.speaker_sync_store import single_store_placements
 from utils.conversations.speaker_window_cohort import per_window_evidence
+from utils.conversations.speaker_source_context import SourceResolutionContext, is_source_derived
 from utils.speakers import processing as speaker_evidence
 
-import bisect
-from collections import Counter
-from collections.abc import Sequence
 import json
 import logging
 import math
 import os
 import struct
 import time
-from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import config.speaker_match_scores as match_scores
@@ -40,23 +49,14 @@ import numpy as np
 import database.speaker_resolution_updates as identity_updates_db
 import database.conversations as conversations_db
 import database.users as users_db
-from database.audio_timeline import COVERAGE_TOLERANCE_SECONDS
 from models.conversation import Conversation, ConversationSpeakers
 from models.transcript_segment import SpeakerIdentityStatus, TranscriptSegment
 from utils.conversations.audio_placement import (
     AudioPlacement,
     PreparedAudioCoverage,
     locate,
-    manifest_inventory as _manifest_inventory,
     prepare_audio_coverage,
     text_window_refusal,
-)
-from utils.conversations.audio_inventory import (
-    chunk_actual_bounds as _chunk_actual_bounds,
-    finite_number as _finite_number,
-    strict_pair_refusal,
-    unreconciled_extents as _unreconciled_extents,
-    window_covered as _window_covered,
 )
 from utils.conversations.speaker_grouping_shadow import compare_and_select
 from utils.conversations.speaker_resolution_inputs import (
@@ -95,7 +95,7 @@ from utils.other.storage import (
     download_owner_evidence_cache as download_speaker_embedding_cache,
     upload_owner_evidence_cache as upload_speaker_embedding_cache,
 )
-from utils.speaker_tag_prompts.clips import pcm_to_wav, trim_pcm16
+from utils.speaker_tag_prompts.clips import pcm_to_wav
 from utils.stt.conversation_speakers import (
     MIN_EMBED_SECONDS,
     OWNER_IDENTITY,
@@ -134,6 +134,118 @@ PER_WINDOW_EMBED_RESERVE_SECONDS = 0.25
 PER_WINDOW_MAX_PCM_BYTES = 128 * 1024 * 1024
 
 
+# Only fixed internal refusal codes may cross the observability boundary.
+_SOURCE_REFUSAL_REASONS = frozenset(
+    (
+        'alias_without_piece',
+        'ambiguous_or_missing_route',
+        'ambiguous_original_file',
+        'authority_changed',
+        'budget_aliases_or_pieces',
+        'budget_authorities',
+        'budget_documents',
+        'budget_download_attempts',
+        'budget_encoded_bytes',
+        'budget_inspected_objects',
+        'budget_listing_pages',
+        'budget_pcm_bytes',
+        'budget_reader_authorities',
+        'budget_sources',
+        'clip_duration_limit',
+        'conflicting_alias',
+        'contradictory_object_metadata',
+        'deadline',
+        'decoded_coverage_contradiction',
+        'decoded_coverage_gap',
+        'decoded_window_contradiction',
+        'disabled_store',
+        'duplicate_objects',
+        'duplicate_reader_segment',
+        'empty_inward_clip',
+        'empty_reader_request',
+        'encoded_size_changed',
+        'encoded_size_contradiction',
+        'encoded_size_limit',
+        'incomplete_documents',
+        'invalid_boundary',
+        'invalid_clip_limit',
+        'invalid_datetime',
+        'invalid_document_path',
+        'invalid_duration',
+        'invalid_encoded_size',
+        'invalid_generation',
+        'invalid_interval',
+        'invalid_limits',
+        'invalid_listing_page',
+        'invalid_metadata_or_adapter_failure',
+        'invalid_number',
+        'invalid_object_identity',
+        'invalid_path',
+        'invalid_policy',
+        'invalid_primary_bucket',
+        'invalid_reader_charge',
+        'invalid_reader_limits',
+        'invalid_reader_time',
+        'invalid_segment',
+        'invalid_span',
+        'invalid_state',
+        'invalid_store',
+        'listing_cursor_cycle',
+        'malformed_v3',
+        'manifest_disagreement',
+        'manual_receipt_changed',
+        'metadata_coverage_gap',
+        'metadata_gap_or_overlap',
+        'missing_claim',
+        'missing_or_changed_fingerprint',
+        'missing_original_file',
+        'missing_piece_alias',
+        'missing_revision',
+        'missing_span',
+        'missing_transcript',
+        'not_recording',
+        'outside_authorized_intervals',
+        'owner_input_changed',
+        'piece_outside_file',
+        'reader_adapter_failure',
+        'reader_revoked_or_closed',
+        'reader_validation_failure',
+        'revalidation_failed',
+        'revoked_or_unprepared',
+        'shared_pcm_pool_exhausted',
+        'unavailable_document',
+        'unbound_authority',
+        'unbound_object',
+        'unbound_reader_clip',
+        'unpaired_pcm_pool_hooks',
+        'unshared_metadata_budget',
+        'unsupported_bucket',
+        'unsupported_deletions',
+        'unsupported_encoded_store',
+        'unsupported_mixed_or_malformed_alias',
+        'unsupported_raw_projection',
+        'unsupported_reader_projection',
+        'unsupported_reader_span',
+        'unsupported_reader_store',
+        'unsupported_transcript_pointer',
+        'wrong_document',
+        'wrong_object_bucket',
+        'wrong_object_path',
+        'wrong_owner',
+    )
+)
+
+
+def _source_refusal_reason(error: Exception) -> Optional[str]:
+    from utils.conversations.speaker_source_inventory import InventoryRefusal
+
+    if not isinstance(error, InventoryRefusal):
+        return None
+    # Never stringify an arbitrary exception or include adapter/customer data.
+    reason = error.args[0] if len(error.args) == 1 else None
+    return reason if type(reason) is str and reason in _SOURCE_REFUSAL_REASONS else 'unknown'
+
+
 def resolver_reason(reason: str) -> None:
     public = (
         'disabled' if reason in {'global_disabled', 'skip_automatic_non_claimed', 'final_record_bypass'} else reason
@@ -147,8 +259,23 @@ def resolution_enabled() -> bool:
     return os.getenv('CONVERSATION_SPEAKER_RESOLUTION_ENABLED', 'true').strip().lower() != 'false'
 
 
+def _resolution_budget_policy() -> Tuple[float, Optional[float]]:
+    """Opt-in self-host cold-start headroom; shared defaults stay 45s/10s.
+
+    Invalid settings abstain before model IO. No deadline is extended here.
+    """
+    budget = float(os.getenv('CONVERSATION_SPEAKER_RESOLUTION_BUDGET_SECONDS', '45'))
+    raw = os.getenv('CONVERSATION_SPEAKER_COLD_START_TIMEOUT_SECONDS')
+    cold = None if raw is None else float(raw)
+    if not math.isfinite(budget) or budget <= 0:
+        raise ValueError('invalid_speaker_resolution_budget')
+    if cold is not None and (not math.isfinite(cold) or not 0 < cold <= 120 or budget > 180):
+        raise ValueError('invalid_speaker_cold_start_budget')
+    return budget, cold
+
+
 def _budget_seconds() -> float:
-    return float(os.getenv('CONVERSATION_SPEAKER_RESOLUTION_BUDGET_SECONDS', '45'))
+    return _resolution_budget_policy()[0]
 
 
 def _max_new_embeddings() -> int:
@@ -280,353 +407,36 @@ def load_voiceprints_for_resolution(
     return prints
 
 
-@dataclass
-class EmbeddingDiagnostics:
-    clip_skips: int = 0
-    clip_too_short: int = 0
-    chunk_boundary: int = 0
-    embed_failures: int = 0
-    clips: int = 0
-    attempted: int = 0
-
-
-def _embed_missing(
-    uid: str,
-    conversation: Conversation,
-    pending: List[TranscriptSegment],
-    cache: CacheEntries,
-    deadline: float,
-    *,
-    placements: Optional[Mapping[str, AudioPlacement]] = None,
-    keys: Optional[Mapping[str, str]] = None,
-    session: Optional[AudioChunkReadSession] = None,
-    diagnostics: Optional[EmbeddingDiagnostics] = None,
-    evidence_seconds: Optional[Dict[str, float]] = None,
-    measured_windows: Optional[Dict[str, Tuple[float, float]]] = None,
-    max_attempts: Optional[int] = None,
-) -> Tuple[int, str]:
-    """Embed ``pending`` segments from stored audio into ``cache``; returns (count, stop reason)."""
-    diagnostics = diagnostics if diagnostics is not None else EmbeddingDiagnostics()
-    started_at = _started_at(conversation)
-    if started_at is None or not pending:
-        return 0, 'none'
-    if placements is None:
-
-        def window_of(segment: TranscriptSegment) -> Tuple[float, float]:
-            return (started_at + segment.start, started_at + segment.end)
-
-        # Chunk placement bisects on midpoints, so order by midpoint, not start.
-        pending = sorted(pending, key=lambda s: s.start + s.end)
-        midpoints = [started_at + (s.start + s.end) / 2.0 for s in pending]
-    else:
-
-        def window_of(segment: TranscriptSegment) -> Tuple[float, float]:
-            placement = placements.get(segment.id) if segment.id is not None else None
-            if placement is None or placement.window is None:
-                raise RuntimeError('embeddable segment lacks a trusted placement window')
-            return placement.window
-
-        pending = sorted(pending, key=lambda s: sum(window_of(s)))
-        midpoints = [(window_of(s)[0] + window_of(s)[1]) / 2.0 for s in pending]
-    done: set[str] = set()
-    limit = _max_new_embeddings()
-    embedded = 0
-    failures = 0
-
-    def store_of(segment: TranscriptSegment) -> Optional[str]:
-        placement = placements.get(segment.id) if placements and segment.id is not None else None
-        return placement.store if placement else None
-
-    def wanted(start: float, next_start: Optional[float]) -> bool:
-        index = bisect.bisect_left(midpoints, start)
-        return index < len(midpoints) and (next_start is None or midpoints[index] < next_start)
-
-    base_ids: set[str] = set()
-
-    def base_clips():
-        if session is not None:
-
-            def cached_chunks(read_session: AudioChunkReadSession):
-                chunks = sorted(read_session.chunks, key=lambda c: c.get('span', {}).get('start', c['timestamp']))
-                for index, chunk in enumerate(chunks):
-                    if time.monotonic() > deadline:
-                        return
-                    chunk_start = chunk.get('span', {}).get('start', chunk['timestamp'])
-                    following = chunks[index + 1] if index + 1 < len(chunks) else None
-                    next_start = following.get('span', {}).get('start', following['timestamp']) if following else None
-                    if wanted(chunk_start, next_start):
-                        pcm, _ = read_session.cache.get(chunk['path'], (None, 'missing_blob'))
-                        if pcm:
-                            yield chunk_start, pcm
-
-            iterator = cached_chunks(session)
-        else:
-            # Rollback/legacy sync path retains its single-midpoint-chunk policy.
-            iterator = iter_audio_chunk_pcm(uid, conversation.id, wanted, sample_rate=SAMPLE_RATE)
-        for chunk_start, pcm in iterator:
-            chunk_end = chunk_start + len(pcm) / (SAMPLE_RATE * 2)
-            first = bisect.bisect_left(midpoints, chunk_start)
-            last = bisect.bisect_left(midpoints, chunk_end)
-            for segment in pending[first:last]:
-                # Chunks here mix stores; these assemble from their own store below.
-                if store_of(segment):
-                    continue
-                abs_start, abs_end = window_of(segment)
-                begin, end = max(abs_start, chunk_start), min(abs_end, chunk_end)
-                if end - begin > MAX_CLIP_SECONDS:
-                    middle = (begin + end) / 2.0
-                    begin, end = middle - MAX_CLIP_SECONDS / 2, middle + MAX_CLIP_SECONDS / 2
-                if end - begin < MIN_EMBED_SECONDS:
-                    if session is None:
-                        diagnostics.clip_skips += 1
-                        if abs_end - abs_start >= MIN_EMBED_SECONDS:
-                            diagnostics.chunk_boundary += 1
-                        else:
-                            diagnostics.clip_too_short += 1
-                    continue
-                clip = trim_pcm16(pcm, SAMPLE_RATE, begin - chunk_start, end - chunk_start)
-                if session is not None:
-                    if len(clip) < MIN_EMBED_SECONDS * SAMPLE_RATE * 2:
-                        continue
-                    if segment.id is not None:
-                        base_ids.add(segment.id)
-                actual_start = chunk_start + max(0, int(round((begin - chunk_start) * SAMPLE_RATE))) / SAMPLE_RATE
-                yield segment, clip, (actual_start, actual_start + len(clip) / (SAMPLE_RATE * 2))
-
-    def verified(segment: TranscriptSegment):
-        assert session is not None  # Passed as the fallback only for a verified read session.
-        windows: List[Tuple[float, float]] = []
-        clip, reason = _verified_clip(session, *window_of(segment), windows=windows, store=store_of(segment))
-        if clip is None:
-            diagnostics.clip_skips += 1
-            diagnostics.clip_too_short += reason == 'clip_too_short'
-            diagnostics.chunk_boundary += reason == 'chunk_boundary'
-        return (segment, clip, (windows[0][0], windows[-1][1])) if clip is not None and windows else None
-
-    def speech_seconds(segment: TranscriptSegment) -> float:
-        assert session is not None  # Ranking runs only with the verified fallback.
-        return verified_speech_seconds(session, *window_of(segment), store_of(segment), segment.speaker_word_seconds)
-
-    with httpx.Client(timeout=EMBED_TIMEOUT_SECONDS) as client:
-        if session is not None and time.monotonic() > deadline:
-            return embedded, 'budget'
-        if session is not None and limit <= 0:
-            return embedded, 'max_embeddings'
-        fallback = verified if session is not None else None
-        for segment, clip, measured_window in paced_clips(
-            base_clips(), pending, base_ids, fallback, lambda: deadline - time.monotonic(), speech_seconds
-        ):
-            segment_id = segment.id
-            if segment_id is None or segment_id in done:
-                continue
-            diagnostics.clips += 1
-            if time.monotonic() > deadline:
-                return embedded, 'budget'
-            if embedded >= limit or (max_attempts is not None and diagnostics.attempted >= max_attempts):
-                return embedded, 'max_embeddings'
-            diagnostics.attempted += 1
-            speaker_evidence.capture_energy(segment_id, clip)
-            try:
-                vector = extract_embedding_from_bytes(
-                    pcm_to_wav(clip, SAMPLE_RATE), client=client, timeout=EMBED_TIMEOUT_SECONDS
-                )
-            except Exception as error:
-                failures += 1
-                diagnostics.embed_failures += 1
-                logger.warning(
-                    'event=conversation_speaker_embed outcome=failed exception_type=%s', type(error).__name__
-                )
-                if failures >= MAX_CONSECUTIVE_EMBED_FAILURES:
-                    return embedded, 'diarizer_unavailable'
-                continue
-            failures = 0
-            cache_key = keys.get(segment_id, segment_id) if keys is not None else segment_id
-            if evidence_seconds is not None:
-                try:
-                    evidence_seconds[cache_key] = len(clip) / (SAMPLE_RATE * 2)
-                except Exception:
-                    match_scores.record_failure(logger)
-            cache[cache_key] = (_duration(segment), np.asarray(vector, dtype=np.float32).reshape(-1))
-            if measured_windows is not None:
-                measured_windows[segment_id] = measured_window
-            done.add(segment_id)
-            embedded += 1
-    if session is not None and time.monotonic() > deadline:
-        return embedded, 'budget'
-    return embedded, 'complete'
-
-
-def _verified_read_session(
-    uid: str,
-    conversation: Conversation,
-    audio_files: Any,
-    pending: List[TranscriptSegment],
-    placements: Mapping[str, AudioPlacement],
-    deadline: float,
-) -> Optional[AudioChunkReadSession]:
-    """Prove each window from generation-pinned PCM within one shared I/O budget.
-
-    Validate the inventory once, then decode only objects that could intersect
-    the requested windows. A failed window abstains; previously proven windows
-    remain usable when another window is missing, ambiguous or over budget.
-    """
-    # Superseded by per-window abstention for the per_window_evidence cohort
-    per_window = per_window_evidence(uid, conversation.transcript_segments)
-    owner_diagnostics.resolver_counts(
-        inventory_mode='per_window' if per_window else 'strict', audio_store='conversation_id'
+def _audio_ops() -> AudioEvidenceOps:
+    return AudioEvidenceOps(
+        SAMPLE_RATE,
+        COVERAGE_TOLERANCE_SECONDS,
+        _window_covered,
+        _unreconciled_extents,
+        _manifest_inventory,
+        _resolution_budget_policy,
+        _started_at,
+        _max_new_embeddings,
+        iter_audio_chunk_pcm,
+        _verified_clip,
+        verified_speech_seconds,
+        paced_clips,
+        extract_embedding_from_bytes,
+        _duration,
+        resolver_reason,
+        AudioChunkReadSession,
+        per_window_evidence,
+        time,
+        httpx,
+        logger,
+        pcm_to_wav,
+        EMBED_TIMEOUT_SECONDS,
+        MAX_CONSECUTIVE_EMBED_FAILURES,
+        PER_WINDOW_MAX_DOWNLOADS,
+        PER_WINDOW_MAX_PCM_BYTES,
+        PER_WINDOW_EMBED_RESERVE_SECONDS,
+        MAX_ADVISORY_PLACEMENTS,
     )
-    session = AudioChunkReadSession(uid, conversation.id, SAMPLE_RATE)
-    session.deadline = min(session.deadline, deadline)
-    if per_window:
-        session.max_downloads = PER_WINDOW_MAX_DOWNLOADS
-        session.max_pcm_bytes = PER_WINDOW_MAX_PCM_BYTES
-    if not session.in_budget():
-        resolver_reason('read_budget')
-        return None
-    chunks = session.chunks
-    if session.limit_hit or len(chunks) > MAX_ADVISORY_PLACEMENTS:
-        resolver_reason('read_budget' if session.limit_hit else 'listing_limit')
-        return None
-    for chunk in chunks:
-        generation = chunk.get('generation')
-        if not isinstance(generation, int) or isinstance(generation, bool) or generation <= 0:
-            resolver_reason('inventory_metadata_invalid')
-            return None
-        if _finite_number(chunk.get('timestamp')) is None or not isinstance(chunk.get('path'), str):
-            resolver_reason('inventory_metadata_invalid')
-            return None
-        span = chunk.get('span')
-        if span is not None and not isinstance(span, Mapping):
-            resolver_reason('inventory_metadata_invalid')
-            return None
-    expected = _manifest_inventory(audio_files)
-    if expected is None:
-        resolver_reason('manifest_inventory_invalid')
-        return None
-    manifest_present = (
-        isinstance(audio_files, Sequence) and not isinstance(audio_files, (str, bytes)) and len(audio_files) > 0
-    )
-    owner_diagnostics.inventory_counts(
-        conversation.id, audio_files if manifest_present else (), len(expected), len(chunks)
-    )
-    if manifest_present and not per_window:
-        if len(expected) != len(chunks):
-            resolver_reason('inventory_count_mismatch')
-            return None
-        predicate = strict_pair_refusal(expected, chunks)
-        if predicate:
-            owner_diagnostics.resolver_counts(inventory_predicate=predicate)
-            resolver_reason('inventory_pair_mismatch')
-            return None
-    bounds_by_path = {}
-    for chunk in chunks:
-        bounds = _chunk_actual_bounds(chunk)
-        if bounds is None:
-            resolver_reason('inventory_metadata_invalid')
-            return None
-        bounds_by_path[chunk['path']] = bounds
-    unreconciled = _unreconciled_extents(expected, chunks) if manifest_present and per_window else []
-    verified: set[str] = set()
-    decoded: Dict[str, Tuple[float, float]] = {}
-    rejected_extents: List[Tuple[float, float]] = []
-    refusals: Counter = Counter()
-    first_refusal = None
-    for segment in pending:
-        if per_window:
-            session.deadline = min(session.deadline, deadline - PER_WINDOW_EMBED_RESERVE_SECONDS * (len(verified) + 1))
-        placement = placements.get(segment.id) if segment.id is not None else None
-        window = placement.window if placement is not None else None
-        if window is None:
-            first_refusal = first_refusal or 'no_proven_window'
-            refusals['no_proven_window'] += 1
-            continue
-        if any(start < window[1] and end > window[0] for start, end in unreconciled):
-            owner_diagnostics.resolver_counts(inventory_predicate='unreconciled_extent')
-            first_refusal = first_refusal or 'inventory_pair_mismatch'
-            refusals['inventory_pair_mismatch'] += 1
-            continue
-        extents = []
-        refusal = None
-        for chunk in chunks:
-            if placement and placement.store and not in_store(chunk, placement.store):
-                continue
-            start, upper_end = bounds_by_path[chunk['path']]
-            # Unknown Opus durations are deliberately unbounded: never assume
-            # the next filename proves the previous object's end/non-overlap.
-            if start >= window[1] or (upper_end is not None and upper_end <= window[0]):
-                continue
-            extent = decoded.get(chunk['path'])
-            if extent is None:
-                pcm = session.fetch(chunk['path'])
-                if pcm is None or len(pcm) % 2 or session.limit_hit:
-                    # fetch caches before the decoded-proof checks. Rejected
-                    # bytes must not reach a later boundary-assembled clip.
-                    session.cache[chunk['path']] = (None, 'decode_failed')
-                    refusal = (
-                        'read_budget'
-                        if session.limit_hit
-                        else {
-                            'missing_blob': 'blob_missing',
-                            'decode_failed': 'blob_decode_failed',
-                            'download_failed': 'blob_read_failed',
-                        }.get(session.reason, 'blob_decode_failed')
-                    )
-                    break
-                duration = len(pcm) / (SAMPLE_RATE * 2)
-                if isinstance(chunk.get('span'), Mapping):
-                    if upper_end is None or abs(duration - (upper_end - start)) > 0.002:
-                        session.cache[chunk['path']] = (None, 'decode_failed')
-                        rejected_extents.append((start, max(upper_end or start, start + duration)))
-                        refusal = 'decoded_duration_mismatch'
-                        break
-                # Actual decoded samples, rather than a declared rounded end,
-                # are the authority for coverage and overlap checks.
-                extent = (start, start + duration)
-                decoded[chunk['path']] = extent
-            extents.append(extent)
-        if refusal is None:
-            for index, first in enumerate(extents):
-                if any(
-                    min(first[1], second[1], window[1]) - max(first[0], second[0], window[0])
-                    > COVERAGE_TOLERANCE_SECONDS
-                    for second in extents[index + 1 :]
-                ):
-                    refusal = 'decoded_overlap'
-                    break
-        if refusal is None and not _window_covered(extents, *window):
-            refusal = 'decoded_coverage_hole'
-        if refusal is None and segment.id is not None:
-            verified.add(segment.id)
-        else:
-            first_refusal = first_refusal or refusal
-            refusals[refusal or 'no_proven_window'] += 1
-    # A contradiction discovered later also revokes earlier provisional proof.
-    # Keep its observed extent even after its PCM is removed from the cache.
-    verified.difference_update(
-        segment_id
-        for segment_id, placement in placements.items()
-        if (window := placement.window) is not None
-        and any(start < window[1] and end > window[0] for start, end in rejected_extents)
-    )
-    logger.info(
-        'event=conversation_speaker_audio_evidence pending=%d verified=%d refused=%d '
-        'downloads=%d bytes=%d read_budget_hit=%s reason=%s refusals=%s',
-        len(pending),
-        len(verified),
-        len(pending) - len(verified),
-        getattr(session, 'downloads', 0),
-        getattr(session, 'bytes', 0),
-        session.limit_hit,
-        first_refusal or 'none',
-        dict(refusals),
-    )
-    if not verified:
-        resolver_reason(first_refusal or 'no_proven_window')
-        if per_window:
-            session.release_pcm()
-        return None
-    session.verified_segment_ids = verified
-    return session
 
 
 # --- stage -------------------------------------------------------------------
@@ -842,6 +652,7 @@ def resolve_speakers_for_processing(
     final_pass_runner=None,
     skip_automatic: bool = False,
     claim_state: Optional[str] = None,
+    source_context=None,
 ) -> bool:
     """Resolve voices and return whether the manual receipt was read and applied."""
     trace = resolver_trace()
@@ -935,10 +746,16 @@ def resolve_speakers_for_processing(
                 receipt=receipt,
                 max_embedding_attempts=max_embedding_attempts,
                 allow_owner_audio_repair=allow_owner_audio_repair,
+                **({"source_context": source_context} if source_context is not None else {}),
                 deadline=began
                 + (min(_budget_seconds(), budget_seconds) if budget_seconds is not None else _budget_seconds()),
             )
     except Exception as error:
+        if source_context is not None and is_source_derived(conversation):
+            source_context.publish_allowed = False
+            source_reason = _source_refusal_reason(error)
+            if source_reason is not None:
+                logger.warning('event=conversation_speaker_source_refusal reason=%s', source_reason)
         resolver_reason('other')
         record_fallback(
             component='other',
@@ -977,11 +794,13 @@ def resolve_speakers_for_processing(
                 )
         elif receipt_read:
             receipt_applied = True  # A successful read confirmed there is no manual receipt.
-        if not skip_automatic:
+        if not skip_automatic and is_source_derived(conversation):
+            speaker_evidence.cancel(evidence_token)
+        elif not skip_automatic:
             speaker_evidence.finish(evidence_token, uid, conversation, receipt if receipt_read else None)
         # The whole pass is the last automatic authority, after the evidence
         # projection, and must have a successfully read manual receipt.
-        if receipt_read and resolution_enabled() and budget_seconds is None:
+        if receipt_read and resolution_enabled() and budget_seconds is None and not is_source_derived(conversation):
             from utils.conversations.final_pass_batch import run_batch_final_pass
 
             (final_pass_runner or run_batch_final_pass)(
@@ -1064,11 +883,21 @@ def refresh_completed_speaker_identity(uid: str, conversation_id: str, *, candid
         assert raw is not None
         record_retry('late', 'eligible', 'candidate')
         conversation = Conversation(**raw)
+        source_context = (
+            SourceResolutionContext(firestore_client=identity_updates_db.get_firestore_client())
+            if is_source_derived(conversation)
+            else None
+        )
         with identity_pass('late'):
             receipt_applied = resolve_speakers_for_processing(
-                uid, conversation, budget_seconds=5.0, max_embedding_attempts=24, allow_owner_audio_repair=False
+                uid,
+                conversation,
+                budget_seconds=5.0,
+                max_embedding_attempts=24,
+                allow_owner_audio_repair=False,
+                **({"source_context": source_context} if source_context is not None else {}),
             )
-        if not receipt_applied:
+        if not receipt_applied or (source_context is not None and not source_context.publish_allowed):
             record_retry(
                 'late',
                 'skipped',
@@ -1082,6 +911,11 @@ def refresh_completed_speaker_identity(uid: str, conversation_id: str, *, candid
             expected_updated_at=raw['updated_at'],
             on_committed_identity=record_owner_identity_repair,
             on_outcome=observe_cas,
+            **(
+                {"source_fence": source_context.fence}
+                if source_context is not None and source_context.fence is not None
+                else {}
+            ),
         )
         return committed
     except Exception as error:
@@ -1204,17 +1038,29 @@ def _resolve(
     deadline: float,
     max_embedding_attempts: Optional[int] = None,
     allow_owner_audio_repair: bool = True,
+    source_context=None,
 ) -> None:
     began = time.monotonic()
     segments = conversation.transcript_segments
-    if not conversation.private_cloud_sync_enabled and sync_off_enabled() and batch_speakers_enabled(segments):
+    source_derived = is_source_derived(conversation)
+    if source_derived:
+        ids = [s.id for s in segments if s.id]
+        if len(ids) != len(set(ids)):
+            _without_resolution(conversation, 'unaligned_audio', reason='unverified_inventory', force_unavailable=True)
+            return
+    if (
+        not source_derived
+        and not conversation.private_cloud_sync_enabled
+        and sync_off_enabled()
+        and batch_speakers_enabled(segments)
+    ):
         resolution = resolve_sync_off(
             uid, conversation, receipt, deadline, load_voiceprints_for_resolution, apply_speaker_resolution
         )
         resolver_reason('no_vectors' if resolution is None else 'resolved' if resolution.coverage >= 0.9 else 'partial')
         return
     batch_resolution = conversation.private_cloud_sync_enabled and batch_speakers_enabled(segments)
-    if batch_resolution and original_evidence_enabled():
+    if batch_resolution and original_evidence_enabled() and not source_derived:
         _resolve_original_batch(
             uid,
             conversation,
@@ -1232,6 +1078,34 @@ def _resolve(
         )
         _without_resolution(conversation, 'no_audio')
         return
+
+    sources = None
+    if source_derived:
+        if source_context is None or not per_window_evidence(uid, segments):
+            _without_resolution(conversation, 'unaligned_audio', reason='unverified_inventory', force_unavailable=True)
+            return
+        from utils.conversations.speaker_source_adapter import prepare_sources
+
+        sources = prepare_sources(
+            uid,
+            conversation,
+            firestore_client=(
+                source_context.firestore_client if source_context.firestore_client is not None else conversations_db.db
+            ),
+            deadline=deadline,
+        )
+        captured_owner = sources.snapshots[conversation.id].to_dict() or {}
+        captured_manual = conversations_db.decode_manual_speaker_assignments(
+            uid,
+            captured_owner.get('manual_speaker_assignments'),
+            bool(captured_owner.get('manual_speaker_assignments_compressed')),
+        )
+        if captured_manual != receipt:
+            from utils.conversations.speaker_source_inventory import InventoryRefusal
+
+            raise InventoryRefusal('manual_receipt_changed')
+        source_context.bind(uid, conversation.id, sources)
+        allow_owner_audio_repair = False
 
     invalid_text = [s for s in segments if text_window_refusal(s.start, s.end) is not None]
     invalid_text_ids = {s.id for s in invalid_text if s.id is not None}
@@ -1303,11 +1177,23 @@ def _resolve(
                     mapping['started_at'],
                     deadline,
                     max_spans=MAX_PLACEMENT_SPANS,
+                    **(
+                        {
+                            "inventory_chunks": [
+                                json.loads(key.metadata_json)
+                                for key in dict.fromkeys(
+                                    key for route in sources.inventory.routes for key in route.objects
+                                )
+                            ]
+                        }
+                        if sources is not None
+                        else {}
+                    ),
                 )
             )
 
     clip_seconds: Dict[str, float] = {}
-    cache_data = download_speaker_embedding_cache(uid, conversation.id)
+    cache_data = None if sources is not None else download_speaker_embedding_cache(uid, conversation.id)
     cache = decode_cache(cache_data, clip_seconds)
     cache_snapshot = dict(cache)
     prior_enrollment = auto_enroll.decode_evidence(cache_data)
@@ -1435,8 +1321,26 @@ def _resolve(
             _without_resolution(conversation, 'unaligned_audio', reason='unplaced', force_unavailable=True)
             return
     read_session = None
-    if pending:
-        read_session = _verified_read_session(uid, conversation, inventory_files, pending, placements, deadline)
+    source_reader = None
+    authorities = {}
+    if sources is not None:
+        from utils.conversations.speaker_source_integration import make_reader, authorize_placements
+
+        authorities = authorize_placements(sources.inventory, placements, segments)
+        abstained.update(s.id for s in segments if s.id and s.id not in authorities)
+        pending = [s for s in pending if s.id in authorities]
+        keys.update({sid: sources.inventory.cache_key(a) for sid, a in authorities.items()})
+        source_reader = make_reader(sources, deadline=deadline, authorities=authorities)
+    elif pending:
+        read_session = _verified_read_session(
+            uid,
+            conversation,
+            inventory_files,
+            pending,
+            placements,
+            deadline,
+            ops=_audio_ops(),
+        )
         if read_session is None:
             _without_resolution(conversation, 'unaligned_audio', reason='unverified_inventory', force_unavailable=True)
             return
@@ -1461,8 +1365,16 @@ def _resolve(
             evidence_seconds=clip_seconds,
             measured_windows=measured_windows,
             max_attempts=max_embedding_attempts,
+            **(
+                {"authorized_clip": source_reader, "source_inventory": sources.inventory}
+                if source_reader is not None
+                else {}
+            ),
+            ops=_audio_ops(),
         )
     finally:
+        if source_reader is not None:
+            source_reader.close()
         if read_session is not None and getattr(read_session, 'max_pcm_bytes', None) is not None:
             read_session.release_pcm()
     owner_diagnostics.resolver_counts(
@@ -1473,7 +1385,7 @@ def _resolve(
         pending=len(pending),
         stop=stop,
     )
-    if new_embeddings or stale:
+    if sources is None and (new_embeddings or stale):
         bindings = auto_enroll.evidence_bindings(segments, keys, placements, measured_windows, prior_enrollment)
         bindings = auto_enroll.accepted_bindings(bindings, cache, cache_snapshot, prior_enrollment)
         upload_speaker_embedding_cache(
@@ -1502,6 +1414,8 @@ def _resolve(
         stop=stop,
         stop_reason=stop,
     )
+    if sources is not None:
+        sources.inventory.revalidate(boundary="before-grouping")
     voiceprints = load_voiceprints_for_resolution(uid, allow_audio_repair=allow_owner_audio_repair)
     owner_diagnostics.resolver_counts(owner_profile_available=int(OWNER_IDENTITY in voiceprints))
     manual_speakers = _manual_speakers(receipt)
@@ -1514,7 +1428,9 @@ def _resolve(
         abstained_segment_ids=abstained,
         grouping='batch_authoritative' if batch_resolution else 'incumbent',
         provider_keys=provider_keys if batch_resolution else None,
-        grouping_deadline=min(deadline, time.monotonic() + 2.0) if batch_resolution else float('inf'),
+        grouping_deadline=(
+            min(deadline, time.monotonic() + 2.0) if batch_resolution or sources is not None else float('inf')
+        ),
     )
     if resolution is None:
         reason, fields = _no_embeddings_diagnostics(
@@ -1534,7 +1450,7 @@ def _resolve(
 
     resolution = (
         resolution
-        if batch_resolution
+        if batch_resolution or sources is not None
         else compare_and_select(
             uid,
             conversation,
@@ -1548,6 +1464,8 @@ def _resolve(
         )
     )
 
+    if sources is not None:
+        sources.inventory.revalidate(boundary='before-projection')
     try:
         retained = [r for r in (conversation.speaker_match_scores or []) if r['stage'] != 'resolution']
         conversation.speaker_match_scores = match_scores.merge(retained, resolution.match_scores)

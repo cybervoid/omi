@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
 import pytest
+
+from tests.unit.fixtures.integration_contract_fakes import bind_marker
 from utils.conversations.relevance_rules import RULES_VERSION
 from tests.unit.test_sync_donor_tombstone_visibility import _install_listing
 from tests.unit.fixtures.strict_firestore_transaction import StrictFirestore, StrictFirestoreTransaction
@@ -222,6 +224,8 @@ def test_stale_processor_result_cannot_rehide_restored_review(monkeypatch):
     db = MagicMock()
     db.collection.return_value.document.return_value.collection.return_value.document.return_value = ref
     db.transaction.return_value = transaction
+    ref._client = db
+    ref.marker = bind_marker(monkeypatch, conversations, db, 'u')
     monkeypatch.setattr(conversations, 'db', db)
     monkeypatch.setattr(conversations.firestore, 'transactional', lambda fn: fn)
     monkeypatch.setattr(conversations, '_sync_conversation_search_index', lambda *args: None)

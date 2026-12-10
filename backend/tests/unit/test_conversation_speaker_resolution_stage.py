@@ -1519,7 +1519,13 @@ def test_serve_refuses_only_windows_touching_an_inventory_dispute(
     _per_window_session(monkeypatch, [_span_chunk(*c) for c in listed], seen)
     pending, placements = _windows((101.0, 104.0), (301.0, 308.0))
     session = stage._verified_read_session(
-        'u1', SimpleNamespace(id='c1', transcript_segments=[]), _manifest(*manifest), pending, placements, float('inf')
+        'u1',
+        SimpleNamespace(id='c1', transcript_segments=[]),
+        _manifest(*manifest),
+        pending,
+        placements,
+        float('inf'),
+        ops=stage._audio_ops(),
     )
     assert session.verified_segment_ids == verified
     assert seen == reads
@@ -1536,7 +1542,13 @@ def test_serve_with_nothing_reconciled_still_refuses_the_recording(monkeypatch):
     pending, placements = _windows((101.0, 104.0))
     # A file with no chunk_timestamps proves nothing about the listed object.
     session = stage._verified_read_session(
-        'u1', SimpleNamespace(id='c1', transcript_segments=[]), [{}], pending, placements, float('inf')
+        'u1',
+        SimpleNamespace(id='c1', transcript_segments=[]),
+        [{}],
+        pending,
+        placements,
+        float('inf'),
+        ops=stage._audio_ops(),
     )
     assert session is None and seen == []
     assert reasons == ['inventory_pair_mismatch']
@@ -1559,6 +1571,7 @@ def test_outside_the_serve_cohort_a_count_mismatch_refuses_globally(monkeypatch)
         pending,
         placements,
         float('inf'),
+        ops=stage._audio_ops(),
     )
     assert session is None and seen == []
     assert reasons == ['inventory_count_mismatch']
@@ -1578,6 +1591,7 @@ def test_only_the_serve_cohort_widens_the_read_budget(monkeypatch, mode, widened
         pending,
         placements,
         float('inf'),
+        ops=stage._audio_ops(),
     )
     assert session.verified_segment_ids == {'s0'}
     assert getattr(session, 'max_downloads', None) == (stage.PER_WINDOW_MAX_DOWNLOADS if widened else None)
@@ -1665,7 +1679,13 @@ def test_strict_inventory_reports_first_failed_pair_predicate(monkeypatch):
     manifest[0]['recording_id'] = 'other'
     assert (
         stage._verified_read_session(
-            'u1', SimpleNamespace(id='c1', transcript_segments=[]), manifest, pending, placements, float('inf')
+            'u1',
+            SimpleNamespace(id='c1', transcript_segments=[]),
+            manifest,
+            pending,
+            placements,
+            float('inf'),
+            ops=stage._audio_ops(),
         )
         is None
     )
@@ -1759,6 +1779,7 @@ def _run_paced(monkeypatch, durations, *, latency, chronological):
         diagnostics=diagnostics,
         evidence_seconds=seconds,
         measured_windows=windows,
+        ops=stage._audio_ops(),
     )
     resolution = stage.resolve_conversation_speakers(
         conversation.transcript_segments, {key: vector for key, (_, vector) in cache.items()}
@@ -1804,7 +1825,7 @@ def test_long_card_reaches_resolved_inside_the_same_budget_when_longest_speech_g
 
 @pytest.mark.parametrize('word_seconds', [None, 6.0])
 def test_last_embed_prefers_dense_speech_over_a_long_pause(monkeypatch, word_seconds):
-    conversation, session, calls = _paced_fixture(monkeypatch, [2.0, 20.0, 8.0], latency=2.0)
+    conversation, session, calls = _paced_fixture(monkeypatch, [2.0, 20.0, 8.0], latency=1.4)
     # The long segment runs from 2.5s to 22.5s. Its speech is at the edges,
     # outside the centered [5s, 20s] candidate clip.
     path = 'chunk-0'
@@ -1815,10 +1836,17 @@ def test_last_embed_prefers_dense_speech_over_a_long_pause(monkeypatch, word_sec
     cache = {}
 
     embedded, stop = stage._embed_missing(  # pyright: ignore[reportPrivateUsage]
-        'u1', conversation, list(conversation.transcript_segments), cache, 3.0, session=session
+        'u1',
+        conversation,
+        list(conversation.transcript_segments),
+        cache,
+        3.0,
+        session=session,
+        max_attempts=2,
+        ops=stage._audio_ops(),
     )
 
-    assert (embedded, stop) == (2, 'budget')
+    assert (embedded, stop) == (2, 'max_embeddings')
     assert list(cache) == ['s0', 's2']
     assert len(calls) == 2
 
@@ -1872,3 +1900,23 @@ def test_pacer_and_order_are_pure_scheduling():
     assert not pacer.exhausts(1, 0.0) and not pacer.exhausts(5, 10.0) and pacer.exhausts(6, 10.0)
     ordered = longest_first([('a', 1.0), ('b', 5.0), ('c', 1.0), ('d', 5.0)], lambda item: item[1])
     assert [name for name, _ in ordered] == ['b', 'd', 'a', 'c']
+
+
+def test_late_embedding_answer_is_not_published_to_invocation_cache(monkeypatch):
+    conversation, session, calls = _paced_fixture(monkeypatch, [2.0, 8.0], latency=2.0)
+    cache, windows, seconds = {}, {}, {}
+    embedded, stop = stage._embed_missing(
+        'u1',
+        conversation,
+        list(conversation.transcript_segments),
+        cache,
+        3.0,
+        session=session,
+        measured_windows=windows,
+        evidence_seconds=seconds,
+        ops=stage._audio_ops(),
+    )
+    assert len(calls) == 2  # The second native provider seam returned after the deadline.
+    assert (embedded, stop) == (1, 'budget')
+    assert list(cache) == ['s0']
+    assert 's1' not in windows and 's1' not in seconds

@@ -161,6 +161,10 @@ def run_only(uid, conversation_id, expected_scope):
     if raw.get('status') != 'completed':
         return {'outcome': 'deferred_not_completed'}
     conversation = Conversation(**raw)
+    from utils.conversations.speaker_source_context import is_source_derived
+
+    if is_source_derived(conversation):
+        return {"outcome": "failed_revoked"}
     if scope_key(conversation) != expected_scope:
         return {'outcome': 'failed_revoked'}
     receipt = db.get_manual_speaker_receipt(uid, conversation_id)

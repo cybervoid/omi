@@ -15,7 +15,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union, 
 
 import httpx
 import numpy as np
-from deepgram import DeepgramClient, DeepgramClientOptions
+from deepgram import DeepgramClient
 from pydub import AudioSegment  # pydub is untyped
 
 from config.prerecorded_stt import (
@@ -27,6 +27,7 @@ from config.prerecorded_stt import (
     require_provider_environment,
 )
 from config.prerecorded_language import language_class, language_guard_enabled
+from config.selfhost_deepgram_languages import DEEPGRAM_NOVA3_LANGUAGES as _deepgram_nova3_languages
 from config.prerecorded_vendor import soniox_failover_enabled, vendor_fail_fast_enabled
 from config.stt_provider_policy import (
     DEEPGRAM_CLOUD_PROVIDER,
@@ -246,98 +247,8 @@ def _deepgram_client_for_request() -> DeepgramClient:
         raise PrerecordedSTTConfigurationError(PrerecordedSTTService.DEEPGRAM, 'DEEPGRAM_API_KEY')
     with _selfhost_deepgram_lock:
         if _selfhost_deepgram_client is None:
-            _selfhost_deepgram_client = DeepgramClient(api_key, DeepgramClientOptions(options={"keepalive": "true"}))
+            _selfhost_deepgram_client = DeepgramClient(api_key)
         return _selfhost_deepgram_client
-
-
-# Languages supported by nova-3
-_deepgram_nova3_languages = {
-    "ar",
-    "ar-AE",
-    "ar-SA",
-    "ar-QA",
-    "ar-KW",
-    "ar-SY",
-    "ar-LB",
-    "ar-PS",
-    "ar-JO",
-    "ar-EG",
-    "ar-SD",
-    "ar-TD",
-    "ar-MA",
-    "ar-DZ",
-    "ar-TN",
-    "ar-IQ",
-    "ar-IR",
-    "be",
-    "bg",
-    "bn",
-    "bs",
-    "ca",
-    "cs",
-    "da",
-    "da-DK",
-    "de",
-    "de-CH",
-    "el",
-    "en",
-    "en-US",
-    "en-AU",
-    "en-GB",
-    "en-IN",
-    "en-NZ",
-    "es",
-    "es-419",
-    "et",
-    "fa",
-    "fi",
-    "fr",
-    "fr-CA",
-    "he",
-    "hi",
-    "hr",
-    "hu",
-    "id",
-    "it",
-    "ja",
-    "kn",
-    "ko",
-    "ko-KR",
-    "lt",
-    "lv",
-    "mk",
-    "mr",
-    "ms",
-    "nl",
-    "nl-BE",
-    "no",
-    "pl",
-    "pt",
-    "pt-BR",
-    "pt-PT",
-    "ro",
-    "ru",
-    "sk",
-    "sl",
-    "sr",
-    "sv",
-    "sv-SE",
-    "ta",
-    "te",
-    "th",
-    "th-TH",
-    "tl",
-    "tr",
-    "uk",
-    "ur",
-    "vi",
-    "zh",
-    "zh-CN",
-    "zh-Hans",
-    "zh-HK",
-    "zh-Hant",
-    "zh-TW",
-}
 
 
 def get_deepgram_model_for_language(language: str) -> Tuple[str, str]:

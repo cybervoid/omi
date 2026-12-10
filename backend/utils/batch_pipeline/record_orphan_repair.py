@@ -28,7 +28,8 @@ from utils.batch_pipeline.record_seal_nojob import (
     validate_server_flags,
 )
 from utils.batch_pipeline.record_seal_repair import plan_digest
-from utils.conversations.lifecycle import delete_empty_recording_conversation, complete_orphan_batch_capture
+from utils.conversations.lifecycle import delete_empty_recording_conversation
+from utils.conversations.capture_completion import complete_orphan_batch_capture
 from utils.other.storage import list_audio_chunks
 
 OPERATION = 'batch-live-inprogress-orphan-repair-v1'

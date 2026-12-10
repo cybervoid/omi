@@ -58,7 +58,7 @@
     }
   ],
   "budget": {
-    "reads": 175,
+    "reads": 314,
     "writes": 61,
     "deletes": 1,
     "noop_writes": 4,
@@ -66,7 +66,7 @@
       "stt": 1,
       "llm": 6
     },
-    "note": "Measured 2026-11-26 on the lab host, --stt replay --speakers replay (159 reads, 55 writes, 1 delete(s), 4 no-op, 1 STT cassette play, 5 LLM; caps about +10%). Gallery enrollment runs before the first event and is not counted. noop_writes=4 is the current count, the same two sites as speaker_owner_and_person_finish: 2 database/conversations_v3_leases.py renew (lab-clock repeat), 2 database/dream_store.py:126 mark_dirty."
+    "note": "Measured 2026-11-26 on the lab host, --stt replay --speakers replay (159 reads, 55 writes, 1 delete(s), 4 no-op, 1 STT cassette play, 5 LLM; caps about +10%). Gallery enrollment runs before the first event and is not counted. noop_writes=4 is the current count, the same two sites as speaker_owner_and_person_finish: 2 database/conversations_v3_leases.py renew (lab-clock repeat), 2 database/dream_store.py:126 mark_dirty. Approved test-only source-aware read ceiling: 314, based on 285 observed reads plus approximately 10% headroom. Includes retained source-version freshness and atomic publication checks for the single-account self-host candidate. Production metadata and publication limits are unchanged; this does not waive any other scenario expectation."
   },
   "env": {
     "BATCH_FINAL_PASS_V3_SOURCES_ENABLED": "true",

@@ -214,6 +214,10 @@ INVENTORY: dict[str, Writer] = {
         BUMP,
         "Sets server_batch_audio_closed=True and listen_batch_producer.phase='ended' (conversation_quiet_checks.py:300-303) on an in_progress row whose lease or grace expired. A reconnecting socket must see this",
     ),
+    'backend/database/conversation_quiet_checks.py::complete_raw_quiet_check': _writer(
+        BUMP,
+        "The lifecycle-owned raw quiet close changes in_progress to completed. Bind its committed uid/id and invalidate the live row after the transaction, as native quiet close does.",
+    ),
     'backend/database/conversation_quiet_checks.py::arm_quiet_check': _writer(
         NOT_LIVE,
         "The row patch is only listen_quiet_timeout_seconds and listen_finalization_requires_byok (conversation_quiet_checks.py:115-120, 137-142). 'status' is a read (92) or the job doc. Called by the socket itself",
@@ -567,7 +571,7 @@ INVENTORY: dict[str, Writer] = {
         NOT_LIVE,
         'A Redis rate key (demand_processing.py:324) and response dicts.',
     ),
-    'backend/utils/conversations/lifecycle.py::complete_orphan_batch_capture': _writer(
+    'backend/utils/conversations/capture_completion.py::complete_orphan_batch_capture': _writer(
         BUMP,
         "A transaction helper that sets an in_progress row to status=completed (lifecycle.py:420-447). It requires status=='in_progress' (:421).",
         'backend/utils/batch_pipeline/record_orphan_repair.py::apply_repair',

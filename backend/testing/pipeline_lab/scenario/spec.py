@@ -218,7 +218,7 @@ CHECK_FIELDS = (
 )  # fmt: skip
 COUNT_FIELDS = ('min_words', 'max_words', 'lines', 'memory_runs', 'rewrites')
 # ``speakers`` expect keys: a minimum on a rate, a maximum on a rate or count, and the voice count.
-SPEAKER_MIN = ('attribution', 'owner_precision', 'owner_recall', 'named_accuracy', 'named_coverage')
+SPEAKER_MIN = ('source_authority', 'attribution', 'owner_precision', 'owner_recall', 'named_accuracy', 'named_coverage')
 SPEAKER_MAX = ('wrong_name', 'owner_words')
 SPEAKER_KEYS = (
     *(f'{k}_min' for k in SPEAKER_MIN), *(f'{k}_max' for k in SPEAKER_MAX), 'voices', 'final_pass', 'resolution',

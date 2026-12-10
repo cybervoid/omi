@@ -412,3 +412,22 @@ def memory_eligible(row):
 def processing_due(row, now):
     retry_at = row.get('v3_process_retry_after')
     return not isinstance(retry_at, datetime) or retry_at <= now
+
+
+def _match(window, existing, used, *, preferred=None):
+    start, end = window['lines'][0]['start'], window['lines'][-1]['end']
+    published = window.get('_published_ids', ())
+    candidates = [
+        r
+        for r in existing.values()
+        if r['id'] not in used and (r['id'] not in published or r.get('deleted'))
+        # A live re-derive's protected rows keep their own lines; they never absorb a window.
+        and not r.get('_v3_protected')
+        and r.get('started_at')
+        and r.get('finished_at')
+        and r['started_at'] <= end
+        and r['finished_at'] >= start
+    ]
+    # Published claimants are assigned by the planner. Time matching is the fallback
+    # for live rows, legacy rows without claims or playback, and deletion tombstones.
+    return min(candidates, key=lambda r: (r['id'] != preferred, r['started_at'])) if candidates else None

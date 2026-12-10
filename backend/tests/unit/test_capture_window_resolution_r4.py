@@ -274,6 +274,7 @@ def test_inward_mixed_grids_enforce_integer_budget(monkeypatch, origin, overlap,
             conversation.transcript_segments,
             {'s0': placement},
             time.monotonic() + 45,
+            ops=stage._audio_ops(),
         )
         is session
     )
@@ -352,6 +353,7 @@ def test_additive_batch_order_on_admitted_overlapping_grids(env, base_stage, mon
             conversation.transcript_segments,
             placements,
             time.monotonic() + 45,
+            ops=stage._audio_ops(),
         )
         is session
     )
@@ -376,7 +378,16 @@ def test_additive_batch_order_on_admitted_overlapping_grids(env, base_stage, mon
     args = ('offline', conversation, conversation.transcript_segments)
     kwargs = dict(placements=placements, keys=keys, session=session)
     assert base_stage._embed_missing(*args, old_cache, time.monotonic() + 45, **kwargs)[0] == 3
-    assert stage._embed_missing(*args, new_cache, time.monotonic() + 45, **kwargs)[0] == 3
+    assert (
+        stage._embed_missing(
+            *args,
+            new_cache,
+            time.monotonic() + 45,
+            **kwargs,
+            ops=stage._audio_ops(),
+        )[0]
+        == 3
+    )
     assert len(new_diarizer.clips) == len(old_diarizer.clips)
     assert all(a == b for a, b in zip(new_diarizer.clips, old_diarizer.clips))
     assert stage.encode_cache(new_cache) == base_stage.encode_cache(old_cache)

@@ -3119,3 +3119,87 @@ async def test_recording_completed_replay_suppresses_fallback_intelligence(monke
     )
     persisted_finalizer.extract_memories.assert_not_called()
     persisted_finalizer.trigger_external_integrations.assert_not_called()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('source_refused', [True, False], ids=['source-refusal', 'lifecycle-loss'])
+async def test_source_refusal_retries_but_real_lifecycle_loss_terminally_fences(monkeypatch, source_refused):
+    """Exercise the real finalizer exception/disposition and Cloud Tasks handler together."""
+    from utils.conversations.speaker_source_context import SourceResolutionContext
+
+    monkeypatch.setenv('BATCH_PIPELINE_LIVE_ADMISSION_ENABLED', 'false')
+    monkeypatch.setenv('CONVERSATION_MERGE_BEFORE_PROCESSING', 'false')
+    conversation = SimpleNamespace(
+        id='conversation-1', status=ConversationStatus.processing, language='en', discarded=False, finished_at=None
+    )
+    row = {
+        'id': conversation.id,
+        'status': 'processing',
+        'finalization_job_id': 'job-1',
+        'sync_content_revision': 18,  # No content-revision advance can rescue custody.
+    }
+    monkeypatch.setattr(
+        persisted_finalizer, '_load_admitted_conversation', AsyncMock(return_value=(None, row, conversation))
+    )
+    monkeypatch.setattr(persisted_finalizer, 'await_meeting_evidence', AsyncMock(return_value='not_applicable'))
+    monkeypatch.setattr(persisted_finalizer, 'warm_rollout_cohorts', AsyncMock())
+    monkeypatch.setattr(persisted_finalizer, '_maybe_start_shadow', MagicMock())
+    monkeypatch.setattr(persisted_finalizer, 'run_blocking', _inline_run_blocking)
+    monkeypatch.setattr(persisted_finalizer, 'get_cached_user_geolocation', lambda *a: None)
+    monkeypatch.setattr(persisted_finalizer, 'apply_call_metadata', lambda uid, conv: conv)
+    processed = []
+
+    def processing_seam(uid, language, conv, **kwargs):
+        processed.append(conv)
+        context = SourceResolutionContext(publish_allowed=not source_refused)
+        context.require_publish_allowed()  # Same exception seam as the real processor.
+        kwargs['persistence_observer'](False)  # Actual lifecycle ownership loss stays False.
+        return conv
+
+    monkeypatch.setattr(persisted_finalizer, 'process_conversation', processing_seam)
+    replay = MagicMock(return_value=False)
+    monkeypatch.setattr(jobs_db, 'defer_sync_revision_fence', replay)
+    fanout, memories, canonical = MagicMock(), MagicMock(), MagicMock()
+    monkeypatch.setattr(lifecycle_service, 'claim_finalization_fanout', fanout)
+    monkeypatch.setattr(lifecycle_service, 'persist_processed_conversation', canonical)
+    monkeypatch.setattr(persisted_finalizer, 'extract_memories', memories)
+
+    monkeypatch.setattr(finalization_router, 'run_blocking', _inline_run_blocking)
+    monkeypatch.setattr(finalization_router, 'try_acquire_job_run_lock', lambda key: 'lock-token')
+    monkeypatch.setattr(finalization_router, 'release_job_run_lock', lambda *a: None)
+    monkeypatch.setattr(finalization_router, 'should_skip_background_account_mutation', lambda uid: False)
+    monkeypatch.setattr(jobs_db, 'claim_finalization_job', lambda *a, **kw: {'status': 'claimed', 'lease_epoch': 1})
+    monkeypatch.setattr(
+        jobs_db, 'get_finalization_job', lambda *a: {'uid': 'uid-1', 'conversation_id': 'conversation-1'}
+    )
+    monkeypatch.setattr(finalization_router, 'get_listen_finalization_tasks_max_attempts_for_worker', lambda: 3)
+    monkeypatch.setattr(
+        finalization_router, 'finalize_persisted_conversation', persisted_finalizer.finalize_persisted_conversation
+    )
+    retry = MagicMock(return_value=True)
+    completed, fenced = MagicMock(return_value=True), MagicMock(return_value=True)
+    monkeypatch.setattr(jobs_db, 'mark_finalization_retryable', retry)
+    monkeypatch.setattr(jobs_db, 'mark_finalization_completed', completed)
+    monkeypatch.setattr(lifecycle_service, 'complete_fenced_finalization', fenced)
+
+    response = await finalization_router.run_listen_finalization_job(
+        _Request({'job_id': 'job-1', 'dispatch_generation': 1}), task_retry_count=0
+    )
+
+    assert processed == [conversation]
+    canonical.assert_not_called()
+    fanout.assert_not_called()
+    memories.assert_not_called()
+    completed.assert_not_called()
+    if source_refused:
+        assert response.status_code == 500
+        assert json.loads(response.body) == {'status': 'retry'}
+        retry.assert_called_once_with('job-1', 1, 1, 'deterministic_processing_failed')
+        replay.assert_not_called()
+        fenced.assert_not_called()
+    else:
+        assert response.status_code == 200
+        assert json.loads(response.body) == {'status': 'done'}
+        replay.assert_called_once_with('job-1', 1, 1, 18)
+        fenced.assert_called_once_with('job-1', 1, 1)
+        retry.assert_not_called()

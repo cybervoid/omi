@@ -22,6 +22,8 @@ import json
 
 import pytest
 
+from tests.unit.fixtures.integration_contract_fakes import bind_marker
+
 import os
 
 os.environ.setdefault(
@@ -170,9 +172,11 @@ class _Ref:
 
 class _Transaction:
     def set(self, ref, data, merge=False):
+        self.marker_write_started = True
         ref.written = data
 
     def update(self, ref, data):
+        self.marker_write_started = True
         ref.written = data
 
     def create(self, ref, data):
@@ -562,6 +566,8 @@ class TestConversationWriteWiring:
             conversation_ref
         )
         db.transaction.return_value = _Transaction()
+        conversation_ref._client = db
+        conversation_ref.marker = bind_marker(monkeypatch, conversations_db, db, UID)
         monkeypatch.setattr(conversations_db, "db", db)
         monkeypatch.setattr(conversations_db.firestore, "transactional", lambda fn: fn)
         return sync, delete, conversation_ref
@@ -661,6 +667,16 @@ class TestConversationWriteWiring:
         assert conversations_db.persist_processing_result_with_lifecycle(UID, {"id": CONVERSATION_ID}) is True
 
         sync.assert_called_once_with(UID, CONVERSATION_ID)
+
+    @pytest.mark.parametrize('marker', [{}, {'wipe_status': None}, {'wipe_status': 'pending_deletion'}])
+    def test_processing_marker_refusal_never_writes_or_upserts(self, wired, marker):
+        sync, delete, ref = wired
+        ref.marker.data = marker
+        assert conversations_db.persist_processing_result_with_lifecycle(UID, {"id": CONVERSATION_ID}) is False
+        assert ref.written is None
+        sync.assert_not_called()
+        delete.assert_called_once_with(UID, CONVERSATION_ID)
+        assert len(ref.marker.reads) == 1
 
     def test_persist_processing_result_deletes_for_absent_owner(self, wired):
         sync, delete, ref = wired

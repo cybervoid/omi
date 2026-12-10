@@ -32,6 +32,22 @@ def _has_active_processing_job(transaction: Any, data: dict, job_ref_for_id: Cal
     return job.get('status') not in jobs.TERMINAL_JOB_STATUSES
 
 
+def _has_active_v3_summary_lease(transaction: Any, conversation_ref: Any, now: datetime) -> bool:
+    """Read the separate V3 owner fence in the same transaction as the parent.
+
+    Do not gate on parent V3 markers: a summary writer can acquire its lease
+    before publishing those markers. Reading even an absent lease puts concurrent
+    acquire/renew in the transaction read set; Firestore retries on conflict.
+    Keep heartbeats on this lease document, never on the source-authority row.
+    """
+    lease_ref = conversation_ref.parent.parent.collection('conversation_v3_leases').document(
+        f'summary-{conversation_ref.id}'
+    )
+    lease = lease_ref.get(transaction=transaction).to_dict() or {}
+    until = parse_timestamp(lease.get('until'))
+    return bool(lease.get('token') and until is not None and until > now)
+
+
 def _stamp_processing_admission_if_absent_txn(
     transaction: Any, conversation_ref: Any, now: datetime, job_ref_for_id: Callable | None = None
 ) -> bool:
@@ -54,6 +70,8 @@ def _stamp_processing_admission_if_absent_txn(
         return False
     if _has_active_processing_job(transaction, data, job_ref_for_id):
         return False
+    if _has_active_v3_summary_lease(transaction, conversation_ref, now):
+        return False
     transaction.update(conversation_ref, {'processing_admitted_at': now})
     return True
 
@@ -72,7 +90,12 @@ def stamp_processing_admission_if_absent(uid: str, conversation_id: str, *, fire
 
 
 def _complete_unstampable_orphan_conversation_txn(
-    transaction: Any, conversation_ref: Any, stale_before: datetime, job_ref_for_id: Callable | None = None
+    transaction: Any,
+    conversation_ref: Any,
+    stale_before: datetime,
+    job_ref_for_id: Callable | None = None,
+    *,
+    now: datetime | None = None,
 ) -> bool:
     """Terminalize a legacy orphan whose admission fence can never be stamped.
 
@@ -100,6 +123,8 @@ def _complete_unstampable_orphan_conversation_txn(
         return False  # no longer a legacy row: the admission-fenced path owns it
     last_written = parse_timestamp(getattr(snapshot, 'update_time', None))
     if last_written is None or last_written > stale_before:
+        return False
+    if _has_active_v3_summary_lease(transaction, conversation_ref, now or datetime.now(timezone.utc)):
         return False
     uid = uid_from_conversation_path(str(getattr(conversation_ref, 'path', '') or ''))
     terminal = kept_row_terminal_update(
@@ -155,7 +180,8 @@ def _complete_orphan_conversation_txn(
     Verified immediately before the write, inside the transaction:
     * still ``processing`` (not already completed/discarded/merging),
     * not ``deferred`` (a desktop lazy row that intentionally stays on processing),
-    * no active durable job (a terminal job cannot own processing), and
+    * no active durable job (a terminal job cannot own processing),
+    * no live V3 summary lease, even on a row without V3 markers, and
     * ``processing_admitted_at`` still equals the scanned generation (the processor
       has not renewed its lease or been re-admitted).
 
@@ -165,7 +191,6 @@ def _complete_orphan_conversation_txn(
     (``kept_row_terminal_update``) so it never lands in the list untitled.
     """
     begin_terminal_transaction_attempt()
-    del now  # the terminal write carries no timestamp; the fence is the generation
     snapshot = conversation_ref.get(transaction=transaction)
     if not getattr(snapshot, 'exists', False):
         return False
@@ -180,9 +205,11 @@ def _complete_orphan_conversation_txn(
     expected_admitted = parse_timestamp(expected_admitted_at)
     if admitted_at is None or admitted_at != expected_admitted:
         return False
-    # The heartbeat can advance the lease without changing the first-open receipt.
+    # Preserve both the native idle-open generation and the separate summary lease.
     opened_at = idle_open_claim_at(data, conversation_ref.id)
     if opened_at != expected_idle_open_at:
+        return False
+    if _has_active_v3_summary_lease(transaction, conversation_ref, now):
         return False
     uid = uid or uid_from_conversation_path(str(getattr(conversation_ref, 'path', '') or ''))
     terminal: dict[str, Any] = {'status': 'completed'}

@@ -5,6 +5,7 @@ import logging
 from typing import Callable, Optional
 from utils.observability.queue_flow_transaction import track_queue_transaction
 from google.cloud import firestore
+from database.speaker_source_fence import SpeakerSourceReceipt
 import config.speaker_match_scores as match_scores
 from database import conversations, transcript_multipart, transcript_part_retirement, transcript_pointer
 from database._client import get_data_plane_firestore_client as get_firestore_client
@@ -20,6 +21,7 @@ def persist_speaker_resolution_if_current(
     conversation_data: dict,
     *,
     expected_updated_at,
+    source_fence: 'SpeakerSourceReceipt | None' = None,
     on_committed_identity: Optional[Callable[[dict, dict], None]] = None,
     on_outcome: Optional[Callable[[str, str], None]] = None,
 ) -> bool:
@@ -49,6 +51,15 @@ def persist_speaker_resolution_if_current(
 
     @track_queue_transaction(firestore.transactional)
     def persist(transaction):
+        from database.speaker_source_fence import validate_in_transaction
+
+        validate_in_transaction(
+            source_fence,
+            transaction=transaction,
+            client=getattr(ref, '_client', client),
+            uid=uid,
+            conversation_id=conversation_data['id'],
+        )
         snapshot = ref.get(transaction=transaction)
         deleting = account_deletion_document(uid, firestore_client=client).get(transaction=transaction)
         current = snapshot.to_dict() or {}
@@ -98,6 +109,8 @@ def persist_speaker_resolution_if_current(
                 }
 
             identities = (readable(current), readable(prepared))
+        if source_fence is not None:
+            source_fence.remaining()
         payload = {key: prepared[key] for key in fields if key in prepared}
         try:
             replacement = transcript_part_retirement.plan_replacement(
@@ -112,6 +125,8 @@ def persist_speaker_resolution_if_current(
             )
         except transcript_multipart.InvalidMultipartTranscript:
             return False, 'multipart_unavailable', None
+        if source_fence is not None:
+            source_fence.remaining()
         if replacement is not None:
             replacement.stage(transaction, ref)
         transaction.update(ref, payload)

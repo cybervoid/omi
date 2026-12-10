@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from utils.conversations import capture_completion
 import logging
 from typing import Any
 
@@ -101,7 +102,7 @@ def run(job_id: str, generation: int, *, firestore_client: Any = None) -> str:
         checks_db.stop_quiet_check(job_id, generation, firestore_client=firestore_client)
         checks_db.ensure_quiet_check_progress(job_id, firestore_client=firestore_client)
         return 'disabled'
-    raw_status = lifecycle.complete_raw_quiet_check(job_id, generation, firestore_client=firestore_client)
+    raw_status = capture_completion.complete_raw_quiet_check(job_id, generation, firestore_client=firestore_client)
     if raw_status != 'not_raw':
         return raw_status
     if not is_listen_finalization_dispatch_enabled():

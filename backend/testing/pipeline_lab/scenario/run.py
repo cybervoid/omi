@@ -307,6 +307,7 @@ async def run_scenario(
             barrier=barrier,
             home=home,
         )
+        ops.source_speakers = speakers
         ops.install(stack)
         ops.tasks = tasks
         if speakers is not None and scenario.speakers is not None and scenario.speakers.truth is not None:
@@ -314,6 +315,7 @@ async def run_scenario(
 
             ops.speaker_scoring = SpeakerScoring.for_scenario(scenario, audio or {})
             ops.speaker_scoring.final_pass = speakers.final_pass
+            ops.speaker_scoring.source_counts = speakers.counts
         ops.stt_sources = {row['label']: row['source'] for row in (result.get('audio') or {}).get('recordings', [])}
         ops.stt_routes = {
             row['label']: row['route']

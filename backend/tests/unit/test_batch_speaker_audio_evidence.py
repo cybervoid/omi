@@ -243,7 +243,13 @@ def test_rejected_extent_refuses_intersecting_windows_but_preserves_disjoint_cli
 def prove(conversation, windows):
     placements = {s.id: stage.AudioPlacement(w, 'sync') for s, w in zip(conversation.transcript_segments, windows)}
     return stage._verified_read_session(
-        'synthetic-owner', conversation, [], conversation.transcript_segments, placements, time.monotonic() + 45
+        'synthetic-owner',
+        conversation,
+        [],
+        conversation.transcript_segments,
+        placements,
+        time.monotonic() + 45,
+        ops=stage._audio_ops(),
     )
 
 

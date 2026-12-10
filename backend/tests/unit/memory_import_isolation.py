@@ -13,6 +13,8 @@ from types import ModuleType
 from typing import Callable, Iterable, Mapping, Sequence
 from unittest.mock import MagicMock
 
+from tests.unit.fixtures.integration_contract_fakes import fixture_firestore_failure_reason
+
 _BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 
@@ -74,6 +76,7 @@ def make_database_client_stub() -> ModuleType:
     client_mod = types.ModuleType("database._client")
     client_mod.db = MagicMock()
     client_mod.delete_collection_recursive = MagicMock()
+    client_mod.firestore_failure_reason = fixture_firestore_failure_reason
     client_mod.get_firestore_client = lambda: client_mod.db
     client_mod.get_customer_firestore_client = lambda: client_mod.db
     in_body = ContextVar("memory_test_transaction_body", default=False)

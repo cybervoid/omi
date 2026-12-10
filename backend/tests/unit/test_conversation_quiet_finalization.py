@@ -1,7 +1,9 @@
 """Durable disconnect obligations exercise the real lifecycle admission fence."""
 
+from utils.conversations import capture_completion
 import asyncio
 from copy import deepcopy
+from contextlib import contextmanager
 
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -23,6 +25,10 @@ from routers.listen.contracts import ListenRequest
 from routers.listen.runtime import ListenSessionRuntime
 from utils.conversations import demand_processing, lifecycle, quiet_finalization as quiet
 from tests.unit.fixtures.strict_firestore_transaction import StrictFirestore
+from tests.unit.test_conversations_v3_wake_attribution import tasks
+from utils.conversations.v3 import wake_attribution
+
+_REAL_V3_ENQUEUE = capture_completion.v3_triggers.enqueue
 
 NOW = datetime(2026, 10, 22, tzinfo=timezone.utc)
 ROW = ('users', 'synthetic', 'conversations', 'old')
@@ -50,6 +56,16 @@ def store(monkeypatch):
             },
         }
     )
+    db.epoch_targets = []
+
+    @contextmanager
+    def epoch(*args, **kwargs):
+        yield SimpleNamespace(
+            bind_uid=lambda uid: db.epoch_targets.append(('uid', uid)),
+            add=lambda cid: db.epoch_targets.append(('id', cid)),
+        )
+
+    monkeypatch.setattr(checks, 'bump_conversation_epochs', epoch)
     monkeypatch.setattr(checks, '_now', lambda: NOW)
     monkeypatch.setattr(jobs, '_now', lambda: NOW)
     monkeypatch.setattr(quiet, 'is_listen_finalization_dispatch_enabled', lambda: True)
@@ -101,12 +117,31 @@ def raw_store(store, monkeypatch):
     store.rows[SESSION]['lifecycle_sequence'] = 3
     monkeypatch.setattr(quiet, 'is_listen_finalization_dispatch_enabled', lambda: False)
     monkeypatch.setattr(quiet, 'is_listen_finalization_dispatch_configured', lambda: False)
-    monkeypatch.setattr(lifecycle.v3_triggers, 'enqueue', MagicMock())
+    monkeypatch.setattr(capture_completion.v3_triggers, 'enqueue', MagicMock())
     monkeypatch.setattr(lifecycle, 'request_finalization', MagicMock(side_effect=AssertionError('no processing')))
     quiet.arm('synthetic', 'old', 120, firestore_client=store)
     quiet.enqueue_listen_finalization_job.reset_mock()
     _advance(monkeypatch, 361)
     return store
+
+
+def test_raw_quiet_epoch_binds_only_committed_target(raw_store):
+    jid = checks.quiet_check_id('synthetic', 'old')
+    assert quiet.run(jid, 1, firestore_client=raw_store) == 'raw_completed'
+    assert raw_store.epoch_targets == [('uid', 'synthetic'), ('id', 'old')]
+    quiet.run(jid, 1, firestore_client=raw_store)
+    assert raw_store.epoch_targets == [('uid', 'synthetic'), ('id', 'old')]
+
+
+def test_fenced_raw_quiet_never_binds_an_epoch_target(raw_store):
+    raw_store.rows[ROW]['is_locked'] = True
+    jid = checks.quiet_check_id('synthetic', 'old')
+    result = checks.complete_raw_quiet_check(
+        jid, 1, completion_updates=lambda row, now: {'status': 'completed'}, firestore_client=raw_store
+    )
+    assert result['status'] == 'raw_fenced'
+    assert raw_store.epoch_targets == []
+    assert raw_store.rows[ROW]['status'] == 'in_progress'
 
 
 @pytest.mark.parametrize('source', ['omi', 'phone'])
@@ -135,7 +170,7 @@ def test_inline_raw_quiet_close_is_effects_free_atomic_and_idempotent(raw_store,
     assert raw_store.rows[SESSION]['lifecycle_sequence'] == 4
     lifecycle.request_finalization.assert_not_called()
     quiet.enqueue_listen_finalization_job.assert_not_called()
-    lifecycle.v3_triggers.enqueue.assert_called_once_with('synthetic')
+    capture_completion.v3_triggers.enqueue.assert_called_once_with('synthetic', source='finalize')
 
 
 @pytest.mark.parametrize(
@@ -161,7 +196,7 @@ def test_raw_quiet_close_preserves_row_guards(raw_store, updates):
     before = deepcopy(raw_store.rows)
     assert quiet.run(checks.quiet_check_id('synthetic', 'old'), 1, firestore_client=raw_store) == 'raw_fenced'
     assert raw_store.rows == before
-    lifecycle.v3_triggers.enqueue.assert_not_called()
+    capture_completion.v3_triggers.enqueue.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -245,7 +280,7 @@ def test_raw_close_enforces_transactional_privacy_authority(raw_store, guard):
 
 
 def test_raw_completion_enqueue_failure_keeps_durable_builder_obligation(raw_store):
-    lifecycle.v3_triggers.enqueue.side_effect = RuntimeError('synthetic dispatch failure')
+    capture_completion.v3_triggers.enqueue.side_effect = RuntimeError('synthetic dispatch failure')
     assert quiet.run(checks.quiet_check_id('synthetic', 'old'), 1, firestore_client=raw_store) == 'raw_completed'
     assert raw_store.rows[ROW]['v3_pending'] is True
     assert _job(raw_store)['status'] == 'quiet_done'
@@ -1278,3 +1313,65 @@ def test_foreign_conversation_retires_python_quiet_check(store, monkeypatch):
     assert _job(store)['dispatch_generation'] == 1
     assert _job(store)['reconcile_after_at'] == firestore.DELETE_FIELD
     assert store.rows[ROW] == before
+
+
+@pytest.fixture
+def committed_raw_wake(raw_store, tasks, monkeypatch):
+    transport = tasks.enqueue
+
+    def committed_transport(*args, **kwargs):
+        # Native transaction and epoch handling must finish before the task seam.
+        assert raw_store.rows[ROW]['status'] == 'completed'
+        assert raw_store.rows[ROW]['v3_pending'] is True
+        assert _job(raw_store)['status'] == 'quiet_done'
+        assert raw_store.epoch_targets == [('uid', 'synthetic'), ('id', 'old')]
+        return transport(*args, **kwargs)
+
+    monkeypatch.setattr(capture_completion.v3_triggers, 'enqueue', _REAL_V3_ENQUEUE)
+    monkeypatch.setattr(capture_completion.v3_triggers, 'enqueue_named_task', committed_transport)
+    return tasks
+
+
+def test_raw_completion_dispatches_real_attributed_wake_only_after_commit(raw_store, committed_raw_wake):
+    before = wake_attribution.WAKES.labels('finalize', 'created')._value.get()
+    jid = checks.quiet_check_id('synthetic', 'old')
+    assert quiet.run(jid, 1, firestore_client=raw_store) == 'raw_completed'
+    assert len(committed_raw_wake.created) == 1
+    assert wake_attribution.WAKES.labels('finalize', 'created')._value.get() == before + 1
+    capture_completion.complete_raw_quiet_check(jid, 1, firestore_client=raw_store)
+    assert len(committed_raw_wake.created) == 1
+
+
+@pytest.mark.parametrize('case', ['locked', 'stale_generation', 'live_session'])
+def test_raw_completion_never_wakes_without_committed_close(raw_store, committed_raw_wake, case):
+    generation = 1
+    if case == 'locked':
+        raw_store.rows[ROW]['is_locked'] = True
+    elif case == 'stale_generation':
+        generation = 2
+    else:
+        raw_store.rows[SESSION]['lease_expires_at'] = NOW + timedelta(hours=1)
+    result = capture_completion.complete_raw_quiet_check(
+        checks.quiet_check_id('synthetic', 'old'),
+        generation,
+        firestore_client=raw_store,
+    )
+    assert result == {'locked': 'raw_fenced', 'stale_generation': 'stale', 'live_session': 'deferred'}[case]
+    assert raw_store.rows[ROW]['status'] == 'in_progress'
+    assert committed_raw_wake.created == []
+    assert raw_store.epoch_targets == []
+
+
+def test_real_raw_wake_transport_failure_preserves_durable_obligation(raw_store, committed_raw_wake):
+    committed_raw_wake.fail = True
+    before = wake_attribution.WAKES.labels('finalize', 'error')._value.get()
+    result = capture_completion.complete_raw_quiet_check(
+        checks.quiet_check_id('synthetic', 'old'),
+        1,
+        firestore_client=raw_store,
+    )
+    assert result == 'raw_completed'
+    assert raw_store.rows[ROW]['status'] == 'completed'
+    assert raw_store.rows[ROW]['v3_pending'] is True
+    assert _job(raw_store)['status'] == 'quiet_done'
+    assert wake_attribution.WAKES.labels('finalize', 'error')._value.get() == before + 1

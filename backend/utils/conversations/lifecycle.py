@@ -8,10 +8,10 @@ lifecycle fields directly.
 
 from __future__ import annotations
 
+from utils.conversations.lifecycle_errors import LifecycleTransitionError
 from utils.observability.sync_phases import sync_phase
 from config.batch_pipeline import live_record_enabled_for, record_capture_eligible
 from config import server_batch
-from config.home import home_transcription_deadline_seconds
 from config.policy import resolve_batch_policy
 from database.batch_ramp import ramp_admission_policy
 
@@ -27,8 +27,6 @@ from database.batch_pipeline_store import FirestoreStore
 from utils.sync.stage import current_stage
 from database.helpers import set_data_protection_level
 from database import conversation_finalization_jobs as jobs_db
-from database import conversation_quiet_checks as quiet_checks_db
-from utils.conversations.v3 import triggers as v3_triggers
 from utils.conversations import merge_conversations_job
 
 from database import conversations as conversations_db
@@ -58,7 +56,6 @@ from utils.conversations.finalization_decision import (
 from utils.conversations.processing_trigger import is_recovery_trigger
 from utils.conversations.processing_trigger import ProcessingTrigger
 from utils.conversations.terminal_relevance import stamp_terminal_decision
-from utils.conversations import terminal_settled
 from utils.llm.gateway_error_contract import (
     is_byok_account_state_http_exception,
     is_retryable_processing_http_exception,
@@ -90,10 +87,6 @@ _STATUS_TRANSITIONS = {
     # merge raises LifecycleTransitionError. The merging -> completed edge above is its rollback.
     ConversationStatus.completed.value: {ConversationStatus.merging.value},
 }
-
-
-class LifecycleTransitionError(ValueError):
-    """Raised when an intent would reopen or otherwise violate a terminal lifecycle."""
 
 
 class RestoredRecordingRegistrationUnavailable(RuntimeError):
@@ -260,6 +253,7 @@ def persist_processed_conversation(
     expected_capture_group: tuple[str, int] | None = None,
     capture_group_notes_refresh: tuple[str, str] | None = None,
     interrupted_notes_fence: tuple[str, int, int] | None = None,
+    source_fence=None,
 ) -> bool:
     """Persist a processing result and report whether the conversation still exists.
 
@@ -283,6 +277,8 @@ def persist_processed_conversation(
         'on_first_completion': _observe_first_completion,
         'smart_merge_refresh': smart_merge_refresh,
     }
+    if source_fence is not None:
+        kwargs['source_fence'] = source_fence
     if expected_capture_group is not None:
         kwargs['expected_capture_group'] = expected_capture_group
     if capture_group_notes_refresh is not None:
@@ -406,89 +402,6 @@ def complete_server_batch_capture(
         lease_epoch,
         firestore_client=firestore_client,
     )
-
-
-def complete_orphan_batch_capture(
-    transaction: Any,
-    conversation_ref: Any,
-    current: Mapping[str, Any],
-    retained_patch: dict[str, Any],
-    *,
-    now: datetime,
-) -> None:
-    """Join a proven orphan's terminal capture to canonical batch registration.
-
-    The operator owns the surrounding transaction's closed-custody, privacy,
-    snapshot and job-absence reads. This owner supplies the same relevance and
-    Home-pending terminal metadata as normal server-batch finalization, without
-    finalization fanout or a second job. Exit: the canonical batch pipeline.
-    """
-    terminal = {**current, **retained_patch, 'status': 'completed'}
-    if (
-        current.get('status') != 'in_progress'
-        or not server_batch.owned(current)
-        or current.get('record_audio_closed') is not True
-        or current.get('server_batch_audio_closed') is not True
-        or current.get('server_batch_audio_received') is not True
-        or current.get('record_upload_sessions')
-        or current.get('record_upload_failed')
-        or any(current.get(key) for key in ('deleted', 'discarded', 'is_locked', 'finalization_job_id'))
-        or not server_batch.has_audio(terminal)
-    ):
-        raise LifecycleTransitionError('orphan capture completion fenced')
-    stamp_terminal_decision(terminal, path='lifecycle_terminal')
-    updates = {
-        **retained_patch,
-        'status': 'completed',
-        'relevance_decision': terminal['relevance_decision'],
-        'home_transcription_pending_at': now,
-        'home_transcription_deadline_at': now + timedelta(seconds=home_transcription_deadline_seconds()),
-        **terminal_settled.settle(
-            current,
-            now=now,
-            enabled=terminal_settled.serving(
-                jobs_db.uid_from_conversation_path(str(getattr(conversation_ref, 'path', ''))) or ''
-            ),
-        ),
-    }
-    transaction.update(conversation_ref, updates)
-
-
-def complete_raw_quiet_check(job_id: str, generation: int, *, firestore_client: Any = None) -> str:
-    """Close only a disconnected nonbatch v3 source, without processing/fanout.
-
-    The transaction also persists the builder's wake obligation. Enqueue is
-    best effort after commit; a crash/failure leaves v3_pending for its sweep.
-    """
-
-    def completion_updates(row: dict[str, Any], now: datetime) -> dict[str, Any]:
-        updates = conversations_db.claim_conversation_status_in_txn(
-            row,
-            expected_status='in_progress',
-            claimed_status='completed',
-            extra_updates={'v3_pending': True, 'v3_pending_since': row.get('v3_pending_since') or now},
-        )
-        if updates is None:
-            raise LifecycleTransitionError('raw source close fenced')
-        return updates
-
-    result = quiet_checks_db.complete_raw_quiet_check(
-        job_id, generation, completion_updates=completion_updates, firestore_client=firestore_client
-    )
-    if result['status'] == 'raw_completed':
-        try:
-            v3_triggers.enqueue(result['uid'])
-        except Exception:
-            record_fallback(
-                component='other',
-                from_mode='dispatch',
-                to_mode='sweeper',
-                reason='enqueue_failed',
-                outcome='degraded',
-                log=logger,
-            )
-            logger.warning('v3 raw completion wake deferred to durable sweep')
-    return result['status']
 
 
 def complete(uid: str, conversation_id: str) -> bool:

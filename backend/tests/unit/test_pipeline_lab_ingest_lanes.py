@@ -232,3 +232,27 @@ def test_day_record_then_replay_end_to_end(tmp_path):
     )
     assert stand_in[0].error == 'cassette_miss'  # replay never records
     assert len(adapter.calls) == 2
+
+
+def test_speaker_lane_preserves_server_only_native_timing_provenance():
+    class SyntheticPeer:
+        units = []
+
+        def diarize(self, pcm16):
+            return {'turns': [{'start': 0.0, 'end': len(pcm16) / 32000, 'speaker': 'SPEAKER_00'}],
+                    'overlaps': [], 'backend': 'synthetic-test'}
+
+        def register_unit(self, unit):
+            self.units.append(unit)
+
+    audio = pcm(12)
+    peer = SyntheticPeer()
+    result = replay_record_lane(
+        BatchConversation('synthetic-recording', audio, START, None, 'en'),
+        SpanSource(cassette_for(audio, two_speakers(1.0, 20))),
+        vad=lambda samples: [(0.0, 12.0)],
+        speakers=peer,
+    )
+    assert result.outcome == 'transcript' and result.segments and peer.units
+    assert all(u.item.timing_store == 'batch' for u in peer.units)
+    assert all(s['product']['provider_speaker']['timing_store'] == 'batch' for s in result.segments)

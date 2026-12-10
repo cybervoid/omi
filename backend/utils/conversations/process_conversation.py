@@ -8,6 +8,8 @@ vs custom-STT credit gates sit here so one path cannot bill the wrong budget
 (backend/utils/conversations/ARCHITECTURE.md).
 """
 
+from utils.conversations.processing_publication import bind_publication
+from utils.conversations.speaker_source_context import is_source_derived
 from utils import funded_processing
 from utils.generated_compute import idle_dispatch_scope
 from utils.sync import processing_hold
@@ -3010,21 +3012,9 @@ def _process_conversation_steps(
             link_duplicate_captures(uid, completed)
             dispatch_primary_notes_refresh(uid, completed)
 
-    def persist_with_fences(payload: dict) -> bool:
-        # A capture-group or smart-merge refresh may only land on the revision it reserved.
-        if capture_group_refresh_fence is not None:
-            group_id, group_revision, reservation_id = capture_group_refresh_fence
-            return lifecycle_service.persist_processed_conversation(
-                uid,
-                payload,
-                expected_capture_group=(group_id, group_revision),
-                capture_group_notes_refresh=(group_id, reservation_id),
-            )
-        if smart_merge_refresh is not None:
-            return lifecycle_service.persist_processed_conversation(
-                uid, payload, smart_merge_refresh=smart_merge_refresh
-            )
-        return lifecycle_service.persist_processed_conversation(uid, payload)
+    source_context, persist_with_fences = bind_publication(
+        lifecycle_service.persist_processed_conversation, uid, capture_group_refresh_fence, smart_merge_refresh
+    )
 
     idle = historical_minimum.idle_policy(uid, conversation, trigger, idle_first_open_at)
     if idle.automatic or historical_minimum.short_circuits(conversation, trigger):
@@ -3138,8 +3128,14 @@ def _process_conversation_steps(
         speaker_receipt_applied = (
             False
             if silent_backfill
-            else resolve_speakers_for_processing(uid, conversation, on_persist=final_pass_settlements.append)
+            else resolve_speakers_for_processing(
+                uid,
+                conversation,
+                on_persist=final_pass_settlements.append,
+                **({"source_context": source_context} if is_source_derived(conversation) else {}),
+            )
         )
+    source_context.require_publish_allowed()
     if speaker_receipt_observer is not None:
         speaker_receipt_observer(speaker_receipt_applied)
 
@@ -3316,6 +3312,7 @@ def _process_conversation_steps(
         conversation.processing_state = None
     conversation.summary_retryable = None  # merge-cleared by the payload the same way
     yield
+    source_context.require_publish_allowed()
     if is_initial_creation:
         persisted = lifecycle_service.create_completed_conversation(uid, payload, idempotent=True)
     else:

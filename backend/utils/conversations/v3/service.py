@@ -4,6 +4,7 @@ Markers are durable obligations. Dispatch failure never clears one; the sweeper
 retries it. Switching admission off does not stop existing obligations.
 """
 
+from utils.conversations.v3.policy import _match
 from config.llm_spend import (
     background_outline_flex_enabled,
     outline_cache_prefix_enabled,
@@ -214,25 +215,6 @@ def recording_short_path(fn):
         return conversation
 
     return guarded
-
-
-def _match(window, existing, used, *, preferred=None):
-    start, end = window['lines'][0]['start'], window['lines'][-1]['end']
-    published = window.get('_published_ids', ())
-    candidates = [
-        r
-        for r in existing.values()
-        if r['id'] not in used and (r['id'] not in published or r.get('deleted'))
-        # A live re-derive's protected rows keep their own lines; they never absorb a window.
-        and not r.get('_v3_protected')
-        and r.get('started_at')
-        and r.get('finished_at')
-        and r['started_at'] <= end
-        and r['finished_at'] >= start
-    ]
-    # Published claimants are assigned by the planner. Time matching is the fallback
-    # for live rows, legacy rows without claims or playback, and deletion tombstones.
-    return min(candidates, key=lambda r: (r['id'] != preferred, r['started_at'])) if candidates else None
 
 
 def _revoked_native_window(row, recordings):

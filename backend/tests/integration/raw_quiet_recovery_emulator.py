@@ -19,7 +19,7 @@ def main():
     from unittest.mock import patch
     from database import conversation_quiet_checks as checks, recording_sessions as sessions
     from database.quiet_check_retirement import quiet_check_id
-    from utils.conversations import lifecycle
+    from utils.conversations import capture_completion
     from services import conversation_finalization as replay
 
     client = firestore.Client(project=os.environ['GOOGLE_CLOUD_PROJECT'])
@@ -32,7 +32,7 @@ def main():
         still a test failure. A retryable abort is not a successful completion.
         """
         try:
-            return lifecycle.complete_raw_quiet_check(jid, generation, firestore_client=client)
+            return capture_completion.complete_raw_quiet_check(jid, generation, firestore_client=client)
         except ValueError as error:
             if str(error) != 'Failed to commit transaction in 5 attempts.' or not isinstance(error.__cause__, Aborted):
                 raise
@@ -111,7 +111,7 @@ def main():
         )
         return uid, cid, sid, jid, r, s, q
 
-    with patch.object(lifecycle.v3_triggers, 'enqueue', return_value=None):
+    with patch.object(capture_completion.v3_triggers, 'enqueue', return_value=None):
         uid, cid, sid, jid, r, s, q = seed()
         before = tuple(ref.get().to_dict() for ref in (r, s, q))
         barrier = threading.Barrier(4)
@@ -149,7 +149,7 @@ def main():
 
             def finish():
                 barrier.wait(timeout=20)
-                return lifecycle.complete_raw_quiet_check(jid, 1, firestore_client=client)
+                return capture_completion.complete_raw_quiet_check(jid, 1, firestore_client=client)
 
             with ThreadPoolExecutor(max_workers=2) as pool:
                 a = pool.submit(renew)
@@ -163,7 +163,7 @@ def main():
         print('five real renew/close races serializable; never closes renewed live owner', flush=True)
         uid, cid, sid, jid, r, s, q = seed()
         client.collection('account_deletions').document(uid).set({'wipe_status': 'pending'})
-        assert lifecycle.complete_raw_quiet_check(jid, 1, firestore_client=client) == 'raw_fenced'
+        assert capture_completion.complete_raw_quiet_check(jid, 1, firestore_client=client) == 'raw_fenced'
         assert r.get().to_dict()['status'] == 'in_progress' and q.get().to_dict()['status'] == 'waiting_quiet'
         print('real transactional account-deletion fence; no row/check terminal write', flush=True)
     print(

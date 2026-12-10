@@ -17,6 +17,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 import stripe
+import yaml
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
@@ -797,9 +798,10 @@ def test_count_non_usd_subscriptions_is_read_only(env, capsys):
 
 def test_deployed_prod_values_price_android_buyers_locally_by_default(monkeypatch):
     """On by default (David 2026-12-01): prod serves android mode and a table that loads whole."""
-    import yaml
-
-    rendered = yaml.safe_load((Path(__file__).parents[2] / 'deploy' / 'runtime_env.yaml').read_text())
+    rendered = yaml.load(
+        (Path(__file__).parents[2] / 'deploy' / 'runtime_env.yaml').read_text(),
+        Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader),
+    )
     env = rendered['environments']['prod']['cloud_run']['services']['backend']['env']
     assert env[local_currency.MODE_ENV]['value'] == 'android'
     raw = env[local_currency.TABLE_ENV]['value']

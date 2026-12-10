@@ -212,6 +212,7 @@ class ScenarioOps(ProductV3Ops):
         self.seeded: set[str] = set()  # handles of ``seed`` history rows: not the run's conversations
         # speakers/scenario.SpeakerScoring: adds a numbers-only ``speakers`` scorecard to each conversation row
         # that holds the truth's recording (a ``speakers`` expect field reads it).
+        self.source_speakers: Any = None
         self.speaker_scoring: Any = None
         # Every run of the product's memory extraction, by conversation id: the words it read and whether it
         # ran to its end (``memory_runs`` / ``memory_final`` on conversation rows).
@@ -371,6 +372,8 @@ class ScenarioOps(ProductV3Ops):
                     chunk_timestamps=[start.timestamp()],
                 )
             ]
+        if rec.lane == 'batch' and self.source_speakers is not None:
+            row['audio_files'] = self.source_speakers.source_files('local-dev-user', rec.doc_id)
         if rec.lane == 'batch':
             if self.scenario.batch_lane:
                 row.update(

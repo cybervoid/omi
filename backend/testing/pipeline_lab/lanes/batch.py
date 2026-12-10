@@ -251,6 +251,7 @@ def replay_record_lane(
                     seconds(pcm),
                     Priority.FRESH,
                     conversation_id=conversation.conversation_id,
+                    timing_store='batch' if speakers is not None else None,
                 )
                 unit_source = _OffsetSource(source, u_start)
                 unit_pcm[segment_id] = pcm
@@ -290,7 +291,7 @@ def replay_record_lane(
                         for segment in projection_segments(item, binding, payload, **scoped):
                             row = contract_segment(segment, offset=u_start)
                             if speakers is not None:
-                                row['product'] = segment.model_dump(mode='json')
+                                row['product'] = segment.model_dump(mode='python')
                             segments.append(row)
                         if speakers is not None:
                             _register_unit(speakers, item, binding, payload, pcm, conversation.conversation_id)

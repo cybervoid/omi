@@ -1,6 +1,6 @@
 {
   "name": "speaker_owner_and_person_finish",
-  "description": "One batch-lane recording of two real voices (public LibriSpeech, 39 s): the owner and an enrolled person take turns; Finish is tapped while capturing. The batch lane diarizes through the speaker peer (production's community-1 answer, from a committed cassette), the gallery (owner and the person) is enrolled through product writers, and the product's resolver and batch final pass name the voices. The owner must be named, the person must be named, and attribution must be high. Receipts are as production's projection writes them (naming the recording); the v3 conversation reads them as its own source recording's. Before that fix, load_reference answered skipped_merged and no voice was named (measured 2026-11-26).",
+  "description": "One batch-lane recording of two real voices (public LibriSpeech, 39 s): the owner and an enrolled person take turns; Finish is tapped while capturing. The batch lane diarizes through the speaker peer (production's community-1 answer, from a committed cassette), the gallery (owner and the person) is enrolled through product writers, and the product's resolver and batch final pass name the voices. The owner must be named, the person must be named, and attribution must be high. Receipts are as production's projection writes them (naming the recording); the v3 conversation reads them as its own source recording's. Before that fix, load_reference answered skipped_merged and no voice was named (measured 2026-11-26). Source-derived path: canonical local PCM storage and source metadata are seeded through native helpers; require successful authorized source clip reads, real publication-fence validation and no legacy batch final-pass call. Strong voice metrics remain unchanged.",
   "origins": [
     {
       "id": "O",
@@ -52,12 +52,13 @@
           2,
           0
         ],
-        "final_pass": "success"
+        "source_authority_min": 1,
+        "resolution": "resolved"
       }
     }
   ],
   "budget": {
-    "reads": 200,
+    "reads": 303,
     "writes": 66,
     "deletes": 1,
     "noop_writes": 4,
@@ -65,7 +66,7 @@
       "stt": 1,
       "llm": 7
     },
-    "note": "Measured 2026-11-26 on the lab host, --stt replay --speakers replay (179 reads, 60 writes, 1 delete(s), 4 no-op, 1 STT cassette play, 6 LLM; caps about +10%). Gallery enrollment runs before the first event and is not counted; speaker peer calls are loopback cassette plays, not vendor calls. noop_writes=4 is the current count, not a target: 2 are database/conversations_v3_leases.py:72 renew (the lease until at the instant it was claimed, a lab-clock repeat), 2 are database/dream_store.py:126 mark_dirty rewriting dream_due.due_at with the same lab-clock instant from after_write('conversations') hooks (seen only in the speaker scenarios: a finding, reported in the PR)."
+    "note": "Measured 2026-11-26 on the lab host, --stt replay --speakers replay (179 reads, 60 writes, 1 delete(s), 4 no-op, 1 STT cassette play, 6 LLM; caps about +10%). Gallery enrollment runs before the first event and is not counted; speaker peer calls are loopback cassette plays, not vendor calls. noop_writes=4 is the current count, not a target: 2 are database/conversations_v3_leases.py:72 renew (the lease until at the instant it was claimed, a lab-clock repeat), 2 are database/dream_store.py:126 mark_dirty rewriting dream_due.due_at with the same lab-clock instant from after_write('conversations') hooks (seen only in the speaker scenarios: a finding, reported in the PR). Approved test-only source-aware read ceiling: 303, based on 275 observed reads plus approximately 10% headroom. Includes retained source-version freshness and atomic publication checks for the single-account self-host candidate. Production metadata and publication limits are unchanged; this does not waive any other scenario expectation."
   },
   "env": {
     "BATCH_FINAL_PASS_V3_SOURCES_ENABLED": "true",

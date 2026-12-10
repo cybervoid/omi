@@ -249,7 +249,13 @@ def test_proof_stops_early_enough_to_embed_what_it_proved(monkeypatch, two_store
         s.id: AudioPlacement((ORIGIN + s.start, ORIGIN + s.end), 'sync', store=store.SYNC_STORE) for s in pending
     }
     session = stage._verified_read_session(
-        'u1', conversation, [f.model_dump(mode='python') for f in files], pending, placements, 1040.0
+        'u1',
+        conversation,
+        [f.model_dump(mode='python') for f in files],
+        pending,
+        placements,
+        1040.0,
+        ops=stage._audio_ops(),
     )
     assert session.verified_segment_ids == {s.id for s in pending}
     assert session.deadline == 1040.0 - 3 * stage.PER_WINDOW_EMBED_RESERVE_SECONDS

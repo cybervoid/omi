@@ -406,8 +406,7 @@ def test_the_tail_follows_the_transcript_only_while_its_conversation_is_summaris
         assert live_tail.in_prompt('spk 0: stored line') == 'spk 0: stored line'
 
 
-def _calls(path, name):
-    tree = ast.parse((BACKEND / path).read_text())
+def _calls(tree, name):
     return [
         node
         for node in ast.walk(tree)
@@ -418,7 +417,7 @@ def _calls(path, name):
 def test_only_notes_and_transient_title_prompts_read_tail_and_transcript_never_receives_it():
     """The tail reaches notes and the bounded transient title, never canonical transcript writes."""
     tree = ast.parse((BACKEND / 'utils/conversations/process_conversation.py').read_text())
-    readers = _calls('utils/conversations/process_conversation.py', 'in_prompt')
+    readers = _calls(tree, 'in_prompt')
     assert len(readers) == 1
     # It is the ``transcript=`` argument of the notes prompt builder, not a value anything else reads.
     builders = [
@@ -443,7 +442,10 @@ def test_only_notes_and_transient_title_prompts_read_tail_and_transcript_never_r
     for folder in ('config', 'database', 'models', 'routers', 'utils'):
         for path in (BACKEND / folder).rglob('*.py'):
             # Whole name only: the listen replay has an unrelated ``_replay_live_tail``.
-            if re.search(r'(?<![A-Za-z_])(?:v3_)?live_tail(?![A-Za-z_])', path.read_text()):
+            source = path.read_text()
+            if 'live_tail' not in source:
+                continue
+            if re.search(r'(?<![A-Za-z_])(?:v3_)?live_tail(?![A-Za-z_])', source):
                 holders.add(path.relative_to(BACKEND).as_posix())
     assert holders == {
         'config/reliability_experiments.py',

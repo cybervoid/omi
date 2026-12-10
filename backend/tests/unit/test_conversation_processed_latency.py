@@ -5,6 +5,7 @@ conversation's first usable summary durable; the settled stamp is written once, 
 the writer that first moves a row onto completed.
 """
 
+from utils.conversations import capture_completion
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -320,6 +321,6 @@ def test_orphan_capture_completion_stamps_once(stamped):
 
     transaction = _DeferredTransaction()
     current = orphan_capture(**({'terminal_family_at': EARLIER} if stamped else {}))
-    lifecycle.complete_orphan_batch_capture(transaction, REF, current, {}, now=NOW)
+    capture_completion.complete_orphan_batch_capture(transaction, REF, current, {}, now=NOW)
     assert ('terminal_family_at' in transaction.updates[0]) is not stamped
     assert 'terminal_family' not in transaction.updates[0]

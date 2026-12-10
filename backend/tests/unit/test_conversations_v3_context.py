@@ -283,7 +283,8 @@ async def test_late_audio_metadata_gives_a_finished_conversation_its_pieces(buil
 
 
 @pytest.mark.asyncio
-async def test_a_regrouped_audio_file_replaces_the_finished_conversations_old_piece(builder, monkeypatch):
+@pytest.mark.parametrize("proven", [True, False], ids=["held-matched-coverage", "missing-fingerprint-keeps-custody"])
+async def test_a_regrouped_audio_file_replaces_the_finished_conversations_old_piece(builder, monkeypatch, proven):
     # A batch sync recording's chunk group grows with a later upload part, so its audio file id changes.
     # The finished card must play the span once, from the current file, not twice.
     from datetime import datetime
@@ -298,7 +299,15 @@ async def test_a_regrouped_audio_file_replaces_the_finished_conversations_old_pi
     monkeypatch.setattr(service, 'datetime', Clock)
     existing, cache = {}, []
     recording = source(transcript_segments=[{'text': 'greenhouse plan ' * 160, 'start': 0, 'end': 10}])
-    recording['audio_files'] = [{'id': 'f1', 'duration': 6, 'chunk_timestamps': [AT.timestamp()]}]
+    recording['audio_files'] = [
+        {
+            'id': 'f1',
+            'duration': 6,
+            'playback_start': AT.timestamp(),
+            'source_fingerprint': 'synthetic-f1',
+            'chunk_timestamps': [AT.timestamp()],
+        }
+    ]
     monkeypatch.setattr(store, 'load', lambda *a, **kw: ({'r': recording}, existing, cache))
     await service.reconcile('u')
     row = committed[-1][4][0]
@@ -306,11 +315,26 @@ async def test_a_regrouped_audio_file_replaces_the_finished_conversations_old_pi
     row.update(status='completed', tile_state='done', v3_process_pending=False)
     existing[row['id']] = row
     cache[:] = committed[-1][5]
-    recording['audio_files'] = [{'id': 'f2', 'duration': 10, 'chunk_timestamps': [AT.timestamp()]}]
+    recording['claims'] = [{'conversation_id': row['id'], 'start': AT, 'end': AT + timedelta(seconds=10)}]
+    recording['audio_files'] = [
+        {
+            'id': 'f2',
+            'duration': 10,
+            'playback_start': AT.timestamp(),
+            'source_fingerprint': 'synthetic-f2',
+            'chunk_timestamps': [AT.timestamp()],
+        }
+    ]
+    if not proven:
+        recording['audio_files'][0].pop('source_fingerprint')
     await service.reconcile('u')
     rebuilt = committed[-1][4][0]
-    assert rebuilt['recording_pieces'] == [{'recording_id': 'r', 'audio_file_id': 'f2', 'start': 0.0, 'end': 10.0}]
-    assert [af['recording_file_id'] for af in rebuilt['audio_files']] == ['f2']
+    if proven:
+        assert rebuilt['recording_pieces'] == [{'recording_id': 'r', 'audio_file_id': 'f2', 'start': 0.0, 'end': 10.0}]
+        assert [af['recording_file_id'] for af in rebuilt['audio_files']] == ['f2']
+    else:
+        assert {p['audio_file_id'] for p in rebuilt['recording_pieces']} == {'f1', 'f2'}
+        assert {af['recording_file_id'] for af in rebuilt['audio_files']} == {'f1', 'f2'}
 
 
 def test_short_tasks_requests_no_response_format_and_parses_fenced_json(monkeypatch):

@@ -313,7 +313,14 @@ def complete_raw_quiet_check(
         )
         return {'status': 'raw_completed', 'uid': uid, 'conversation_id': cid}
 
-    return close(client.transaction())
+    # Match the native quiet-close owner: bind the committed identity, then
+    # invalidate only that live socket's cached row after the transaction lands.
+    with bump_conversation_epochs(None, (), writer=EpochWriter.STATUS_TRANSITION) as bump:
+        result = close(client.transaction())
+        if result.get('status') == 'raw_completed':
+            bump.bind_uid(result['uid'])
+            bump.add(result['conversation_id'])
+    return result
 
 
 def evaluate_quiet_check(

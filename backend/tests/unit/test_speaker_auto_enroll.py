@@ -280,6 +280,7 @@ def test_enrollment_binding_records_the_pcm_crop_not_the_original_placement(monk
         placements=placements,
         evidence_seconds=seconds,
         measured_windows=measured,
+        ops=speaker_resolution._audio_ops(),
     )
     assert count == 1 and clips == [pcm[int(2.5 * rate) * 2 : int(17.5 * rate) * 2]]
     assert measured['wide'] == (start + 2.5, start + 17.5)

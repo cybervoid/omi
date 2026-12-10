@@ -11,14 +11,9 @@ from config.conversations_v3 import (
 )
 from utils.conversations.v3.finish_stamp import FINALIZATION_JOB_PATH
 from utils.conversations.v3.live import FINISH_RECORDING_FIELD, FINISH_STAMP_FIELD, FINISH_WINDOW_FIELD
-from utils.conversations.v3 import (
-    late_sync,
-    metrics,
-    policy,
-    receipt_copy,
-    sync_repeats,
-    visibility,
-)
+from utils.conversations.v3 import late_sync, metrics, policy, receipt_copy
+from utils.conversations.v3 import retained_proof
+from utils.conversations.v3 import sync_repeats, visibility
 import utils.conversations.v3.quality_guards as quality_guards
 import utils.conversations.v3.section_clip as section_clip
 from utils.conversations.v3.late_absorb import ABSORB_REACH, absorb_unowned
@@ -633,18 +628,6 @@ def _unowned_spans(start, end, occupied):
         yield cursor, end
 
 
-def _source_file_current(recordings, piece):
-    """False only when the piece's loaded recording lists audio files and none is this one.
-
-    A recording's file id follows its chunk group, so a group that grew under a later upload gets a new id;
-    the planner then emits the new piece, and the old one would play the same span twice. A recording that
-    is not loaded, or lists no files, keeps what the card already holds.
-    """
-    recording = recordings.get(piece.get('recording_id'))
-    current = {af.get('id') for af in (recording or {}).get('audio_files') or []}
-    return not current or piece.get('audio_file_id') in current
-
-
 def nonoverlapping_pieces(pieces):
     result = []
     occupied = {}
@@ -815,8 +798,23 @@ def build(uid, window, recordings, existing=None, *, allocated=None):
             )
         ]
         segments.sort(key=lambda s: s['start'])
+        # Prove redundancy BEFORE discarding custody. A later chunk-group id alone
+        # says nothing about replacement coverage. Failure keeps the old evidence;
+        # strict source resolution will refuse it rather than silently losing audio.
+        obsolete = retained_proof.removable_pairs(uid, existing, recordings, pieces, files)
+        # A retained discard depends on this exact loaded source manifest. Native
+        # commit/replay and between-batch readback must conflict, not adopt a
+        # newer upload without rerunning the coverage proof.
+        for rid in {rid for rid, _ in obsolete}:
+            recordings[rid]['_v3_exact_capture_input'] = True
+        # A same-id pointer/manifest change also cannot overwrite the retained
+        # alias on refusal: leave its mismatch visible to the strict reader.
+        old_files = {af['id']: af for af in existing.get('audio_files') or []}
+        files = [af for af in files if af['id'] not in old_files or af == old_files[af['id']]]
         previous_pieces = [
-            piece for piece in existing.get('recording_pieces') or [] if _source_file_current(recordings, piece)
+            piece
+            for piece in existing.get('recording_pieces') or []
+            if (piece.get('recording_id'), piece.get('audio_file_id')) not in obsolete
         ]
         if existing.get('v3_refined'):
             pieces = nonoverlapping_pieces([*previous_pieces, *pieces])
@@ -827,13 +825,7 @@ def build(uid, window, recordings, existing=None, *, allocated=None):
             af
             for af in existing.get('audio_files') or []
             if af['id'] not in known_files
-            and (
-                not af.get('recording_id')
-                or _source_file_current(
-                    recordings,
-                    {'recording_id': af['recording_id'], 'audio_file_id': af.get('recording_file_id') or af['id']},
-                )
-            )
+            and (af.get('recording_id'), af.get('recording_file_id') or af['id']) not in obsolete
         )
     prior = existing or {}
     structured = prior.get('structured', {})

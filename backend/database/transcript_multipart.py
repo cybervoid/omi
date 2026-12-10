@@ -229,10 +229,14 @@ class Manifest:
             identity.append(self.body_codec)
         return sha256(json.dumps(identity, separators=(',', ':')).encode()).hexdigest()
 
-    def decode(self, uid):
+    def decode(self, uid, *, firestore_client=None):
         deadline = current_read_deadline() or ReadDeadline.start()
         remaining = MAX_DECODED_TRANSCRIPT_BYTES
-        for blob, size in zip(self.load_encoded(uid, deadline=deadline), self.decoded_sizes, strict=True):
+        for blob, size in zip(
+            self.load_encoded(uid, firestore_client=firestore_client, deadline=deadline),
+            self.decoded_sizes,
+            strict=True,
+        ):
             deadline.remaining()
             segments, decoded_bytes = _decode_part(
                 uid, self.conversation_id, self.body_codec, blob, min(remaining, size)

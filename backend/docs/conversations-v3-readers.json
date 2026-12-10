@@ -71,10 +71,6 @@
     "policy": "storage",
     "reason": "Reads authority fields from an exact source inside its derived-write transaction."
   },
-  "backend/database/conversation_idle_policy.py:collection": {
-    "policy": "storage",
-    "reason": "Checks the stored idle processing receipt on one owner-scoped conversation and atomically claims its single automatic title attempt."
-  },
   "backend/database/conversation_finalization_jobs.py:collection": {
     "policy": "both",
     "reason": "Explicit capture, recording, sync, finalization, custody, export or lifecycle-metadata storage exception."
@@ -82,6 +78,10 @@
   "backend/database/conversation_finalization_jobs.py:collection_group": {
     "policy": "both",
     "reason": "Explicit capture, recording, sync, finalization, custody, export or lifecycle-metadata storage exception."
+  },
+  "backend/database/conversation_idle_policy.py:collection": {
+    "policy": "storage",
+    "reason": "Checks the stored idle processing receipt on one owner-scoped conversation and atomically claims its single automatic title attempt."
   },
   "backend/database/conversation_merge_jobs.py:collection": {
     "policy": "storage",
@@ -131,6 +131,10 @@
     "policy": "storage",
     "reason": "Transaction-fenced builder, summary and recording claims; all data is owner scoped."
   },
+  "backend/database/conversations_v3_backfill_runs.py:collection": {
+    "policy": "storage",
+    "reason": "Live re-derive undo priors: save_priors reads only the protection level of each row it copies, inside its transaction, so no copy is recorded at a level the row has left."
+  },
   "backend/database/conversations_v3_context.py:collection": {
     "policy": "conversations",
     "reason": "Owner-scoped bounded title projection excludes recordings, hidden, deleted, locked and absorbed rows before decoding."
@@ -147,10 +151,6 @@
     "policy": "both",
     "reason": "Owner-scoped v3 projection/summary/pending transactions through the explicit recording-aware storage helper."
   },
-  "backend/database/conversations_v3_backfill_runs.py:collection": {
-    "policy": "storage",
-    "reason": "Live re-derive undo priors: save_priors reads only the protection level of each row it copies, inside its transaction, so no copy is recorded at a level the row has left."
-  },
   "backend/database/conversations_v3_rederive.py:user_conversations": {
     "policy": "storage",
     "reason": "Operator live re-derive and its undo: one owner's window and claim closure under the backfill-builder lease; transaction-fenced, owner scoped, rows written only through commit_projection or the exact undo restore."
@@ -162,6 +162,10 @@
   "backend/database/daily_summaries.py:collection": {
     "policy": "storage",
     "reason": "Persistence boundary: user-scoped storage and authoritative lifecycle/privacy/custody metadata. Public-facing methods apply the central visibility predicate."
+  },
+  "backend/database/first_week_queries.py:collection_group": {
+    "policy": "storage",
+    "reason": "First-week close-out page reads only the stored window end and counting key of an uncounted conversation; no content, identity or transcript leaves the page."
   },
   "backend/database/folders.py:collection": {
     "policy": "storage",
@@ -214,6 +218,14 @@
   "backend/database/notes_quality_repair.py:collection": {
     "policy": "storage",
     "reason": "Notes repair writes one processed conversation by id; recordings never get notes, so it never targets one. Persistence boundary: user-scoped storage and authoritative lifecycle/privacy/custody metadata. Public-facing methods apply the central visibility predicate."
+  },
+  "backend/database/notifications.py:collection": {
+    "policy": "both",
+    "reason": "The silent-device push reads only created_at of an owner's newest row and whether any row has an Omi source: a recording and a conversation both mean the Omi was heard. No content, model or derived work."
+  },
+  "backend/database/outbox_firestore.py:collection": {
+    "policy": "storage",
+    "reason": "Producer-side first-week scheduling reads only creation, stored-window, and processing-tier metadata; it does not expose conversation content."
   },
   "backend/database/oversized_conversation_terminal.py:collection": {
     "policy": "storage",
@@ -331,6 +343,10 @@
     "policy": "storage",
     "reason": "Persistence boundary: user-scoped storage and authoritative lifecycle/privacy/custody metadata. Public-facing methods apply the central visibility predicate."
   },
+  "backend/database/speaker_source_fence.py:collection": {
+    "policy": "storage",
+    "reason": "Owner-scoped transaction authorization: compare frozen derived-owner and original recording source revisions before any speaker-result write; never return a product conversation listing."
+  },
   "backend/database/stale_conversation_recovery.py:collection": {
     "policy": "storage",
     "reason": "Persistence boundary: user-scoped storage and authoritative lifecycle/privacy/custody metadata. Public-facing methods apply the central visibility predicate."
@@ -338,14 +354,6 @@
   "backend/database/stuck_backfill.py:collection": {
     "policy": "storage",
     "reason": "Persistence boundary: user-scoped storage and authoritative lifecycle/privacy/custody metadata. Public-facing methods apply the central visibility predicate."
-  },
-  "backend/database/first_week_queries.py:collection_group": {
-    "policy": "storage",
-    "reason": "First-week close-out page reads only the stored window end and counting key of an uncounted conversation; no content, identity or transcript leaves the page."
-  },
-  "backend/database/outbox_firestore.py:collection": {
-    "policy": "storage",
-    "reason": "Producer-side first-week scheduling reads only creation, stored-window, and processing-tier metadata; it does not expose conversation content."
   },
   "backend/database/summary_auto_retry.py:collection": {
     "policy": "storage",
@@ -355,21 +363,13 @@
     "policy": "storage",
     "reason": "Persistence boundary: user-scoped storage and authoritative lifecycle/privacy/custody metadata. Public-facing methods apply the central visibility predicate."
   },
-  "backend/database/transcript_multipart.py:collection": {
-    "policy": "storage",
-    "reason": "Hydrates only verified transcript children under the owner and conversation of a committed manifest."
-  },
-  "backend/database/transcript_part_retirement.py:collection": {
-    "policy": "storage",
-    "reason": "Retirement validates the marker path and rereads the owner-scoped parent and account erasure fence in its bounded deletion transaction."
-  },
-  "backend/database/user_data_deletion.py:collection": {
-    "policy": "storage",
-    "reason": "Account erasure enumerates owner-scoped conversation references to purge speaker evidence children, including orphaned parents."
-  },
   "backend/database/summary_processing.py:collection": {
     "policy": "storage",
     "reason": "Persistence boundary: user-scoped storage and authoritative lifecycle/privacy/custody metadata. Public-facing methods apply the central visibility predicate."
+  },
+  "backend/database/summary_ready_push.py:collection": {
+    "policy": "conversations",
+    "reason": "The summary-ready push reads an owner's oldest rows and one row by id, keeps only rows is_visible_conversation(hide_home=True) shows, and builds its body from the stored title and the counts of sections and action items. No model or derived work."
   },
   "backend/database/summary_task_links.py:collection": {
     "policy": "storage",
@@ -391,6 +391,14 @@
     "policy": "both",
     "reason": "Explicit capture, recording, sync, finalization, custody, export or lifecycle-metadata storage exception."
   },
+  "backend/database/transcript_multipart.py:collection": {
+    "policy": "storage",
+    "reason": "Hydrates only verified transcript children under the owner and conversation of a committed manifest."
+  },
+  "backend/database/transcript_part_retirement.py:collection": {
+    "policy": "storage",
+    "reason": "Retirement validates the marker path and rereads the owner-scoped parent and account erasure fence in its bounded deletion transaction."
+  },
   "backend/database/transcript_pointer.py:collection": {
     "policy": "storage",
     "reason": "Persistence boundary: user-scoped storage and authoritative lifecycle/privacy/custody metadata. Public-facing methods apply the central visibility predicate."
@@ -402,6 +410,10 @@
   "backend/database/transcription_wait_repair.py:collection": {
     "policy": "storage",
     "reason": "Persistence boundary: user-scoped storage and authoritative lifecycle/privacy/custody metadata. Public-facing methods apply the central visibility predicate."
+  },
+  "backend/database/user_data_deletion.py:collection": {
+    "policy": "storage",
+    "reason": "Account erasure enumerates owner-scoped conversation references to purge speaker evidence children, including orphaned parents."
   },
   "backend/database/voice_profiles.py:collection": {
     "policy": "storage",
@@ -486,6 +498,10 @@
   "backend/routers/speaker_tag_prompts.py:get_conversation": {
     "policy": "conversations",
     "reason": "Product and derived readers must apply is_visible_conversation or the validated by-id boundary; home_hidden is not a general visibility filter."
+  },
+  "backend/routers/support_ops.py:get_conversation": {
+    "policy": "operator",
+    "reason": "Internal IAM-only support API: one owner-scoped by-id read of a conversation the customer asked support to look at (customer_consent=true), audited in support_actions before the read; never a product read surface."
   },
   "backend/routers/sync.py:get_conversation": {
     "policy": "both",
@@ -655,6 +671,10 @@
     "policy": "both",
     "reason": "Capture, audio, sync, custody, retention, export, deletion or v3 construction owns recording-layer access; all lookups remain scoped to their owner."
   },
+  "backend/utils/batch_pipeline/live.py:get_conversation": {
+    "policy": "both",
+    "reason": "Record admission's manual-finish first transcript re-reads one owner-scoped recording, decoded, to decide whether it still has no transcript before any provider call and again before the provisional write; recording-layer access by its capture owner."
+  },
   "backend/utils/batch_pipeline/live_upload.py:collection": {
     "policy": "both",
     "reason": "Capture, audio, sync, custody, retention, export, deletion or v3 construction owns recording-layer access; all lookups remain scoped to their owner."
@@ -731,6 +751,10 @@
     "policy": "both",
     "reason": "Capture, audio, sync, custody, retention, export, deletion or v3 construction owns recording-layer access; all lookups remain scoped to their owner."
   },
+  "backend/utils/conversations/end_checkpoint.py:get_conversation": {
+    "policy": "both",
+    "reason": "End checkpoint finalization metadata: reads only whether the in-progress conversation already holds transcript segments, to choose which conversation a batch End waits on; no model or derived work."
+  },
   "backend/utils/conversations/final_pass_retry.py:get_conversation": {
     "policy": "both",
     "reason": "Explicit recording-layer pipeline/finalization/recovery exception. Reads persisted ownership; recording processing exits before model calls."
@@ -742,6 +766,10 @@
   "backend/utils/conversations/historical_summary.py:get_conversation": {
     "policy": "conversations",
     "reason": "Owner open-time summary: validated by-id read that refuses soft-deleted rows and recordings before any generation."
+  },
+  "backend/utils/conversations/interrupted_notes.py:collection": {
+    "policy": "storage",
+    "reason": "Checks the owner-scoped conversation and deletion marker in a transaction before resuming a parked notes operation."
   },
   "backend/utils/conversations/late_meeting_notes.py:collection": {
     "policy": "conversations",
@@ -762,10 +790,6 @@
   "backend/utils/conversations/lifecycle.py:get_conversation": {
     "policy": "both",
     "reason": "Lifecycle/capture/finalization raw metadata exception; downstream recording guards suppress all paid/derived work."
-  },
-  "backend/utils/conversations/interrupted_notes.py:collection": {
-    "policy": "storage",
-    "reason": "Checks the owner-scoped conversation and deletion marker in a transaction before resuming a parked notes operation."
   },
   "backend/utils/conversations/llm_input_dedupe.py:collection": {
     "policy": "conversations",
@@ -822,6 +846,10 @@
   "backend/utils/conversations/speaker_resolution.py:get_conversation": {
     "policy": "both",
     "reason": "Explicit recording-layer pipeline/finalization/recovery exception. Reads persisted ownership; recording processing exits before model calls."
+  },
+  "backend/utils/conversations/speaker_source_adapter.py:document_path": {
+    "policy": "both",
+    "reason": "Authenticated owner-scoped V3 audio metadata: bind derived transcript clock/alias inputs and original recording claims/pieces/deletions; no source transcript hydration or product listing."
   },
   "backend/utils/conversations/summary_auto_retry.py:get_conversation": {
     "policy": "conversations",
@@ -931,10 +959,6 @@
     "policy": "conversations",
     "reason": "Product and derived readers must apply is_visible_conversation or the validated by-id boundary; home_hidden is not a general visibility filter."
   },
-  "backend/utils/summary_context/composer_default_context_io.py:collection": {
-    "policy": "conversations",
-    "reason": "Product and derived readers must apply is_visible_conversation or the validated by-id boundary; home_hidden is not a general visibility filter."
-  },
   "backend/utils/lifecycle_pair_census.py:collection_group": {
     "policy": "conversations",
     "reason": "Product and derived readers must apply is_visible_conversation or the validated by-id boundary; home_hidden is not a general visibility filter."
@@ -944,6 +968,10 @@
     "reason": "Explicit capture, recording, sync, finalization, custody, export or lifecycle-metadata storage exception."
   },
   "backend/utils/llm/goals.py:get_conversations_by_id": {
+    "policy": "conversations",
+    "reason": "Product and derived readers must apply is_visible_conversation or the validated by-id boundary; home_hidden is not a general visibility filter."
+  },
+  "backend/utils/other/recap_window.py:get_conversations_by_id": {
     "policy": "conversations",
     "reason": "Product and derived readers must apply is_visible_conversation or the validated by-id boundary; home_hidden is not a general visibility filter."
   },
@@ -1004,6 +1032,10 @@
     "reason": "Product and derived readers must apply is_visible_conversation or the validated by-id boundary; home_hidden is not a general visibility filter."
   },
   "backend/utils/speaker_tag_prompts/service.py:get_conversation": {
+    "policy": "conversations",
+    "reason": "Product and derived readers must apply is_visible_conversation or the validated by-id boundary; home_hidden is not a general visibility filter."
+  },
+  "backend/utils/summary_context/composer_default_context_io.py:collection": {
     "policy": "conversations",
     "reason": "Product and derived readers must apply is_visible_conversation or the validated by-id boundary; home_hidden is not a general visibility filter."
   },
@@ -1070,29 +1102,5 @@
   "backend/utils/task_intelligence/task_source_validation.py:get_conversation": {
     "policy": "conversations",
     "reason": "Product and derived readers must apply is_visible_conversation or the validated by-id boundary; home_hidden is not a general visibility filter."
-  },
-  "backend/utils/batch_pipeline/live.py:get_conversation": {
-    "policy": "both",
-    "reason": "Record admission's manual-finish first transcript re-reads one owner-scoped recording, decoded, to decide whether it still has no transcript before any provider call and again before the provisional write; recording-layer access by its capture owner."
-  },
-  "backend/utils/conversations/end_checkpoint.py:get_conversation": {
-    "policy": "both",
-    "reason": "End checkpoint finalization metadata: reads only whether the in-progress conversation already holds transcript segments, to choose which conversation a batch End waits on; no model or derived work."
-  },
-  "backend/database/notifications.py:collection": {
-    "policy": "both",
-    "reason": "The silent-device push reads only created_at of an owner's newest row and whether any row has an Omi source: a recording and a conversation both mean the Omi was heard. No content, model or derived work."
-  },
-  "backend/utils/other/recap_window.py:get_conversations_by_id": {
-    "policy": "conversations",
-    "reason": "Product and derived readers must apply is_visible_conversation or the validated by-id boundary; home_hidden is not a general visibility filter."
-  },
-  "backend/database/summary_ready_push.py:collection": {
-    "policy": "conversations",
-    "reason": "The summary-ready push reads an owner's oldest rows and one row by id, keeps only rows is_visible_conversation(hide_home=True) shows, and builds its body from the stored title and the counts of sections and action items. No model or derived work."
-  },
-  "backend/routers/support_ops.py:get_conversation": {
-    "policy": "operator",
-    "reason": "Internal IAM-only support API: one owner-scoped by-id read of a conversation the customer asked support to look at (customer_consent=true), audited in support_actions before the read; never a product read surface."
   }
 }

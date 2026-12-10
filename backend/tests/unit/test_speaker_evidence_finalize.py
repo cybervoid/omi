@@ -166,7 +166,13 @@ def test_decoded_overlap_refuses_only_affected_windows_in_all_modes(monkeypatch,
     segment = _conversation([0]).transcript_segments[0]
     placements = {segment.id: AudioPlacement((origin + window_start, origin + window_start + 3.0), 'v2')}
     result = stage._verified_read_session(
-        str(uuid.uuid4()), _conversation([0]), files, [segment], placements, float('inf')
+        str(uuid.uuid4()),
+        _conversation([0]),
+        files,
+        [segment],
+        placements,
+        float('inf'),
+        ops=stage._audio_ops(),
     )
     assert (result is session) is allowed
     if allowed:
