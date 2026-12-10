@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:omi/backend/preferences.dart';
@@ -88,7 +89,8 @@ void main() {
     expect(world.deviceConnection!.openAudioSubscriptions, 1);
   });
 
-  test('Android Limitless watchdog keeps the admitted owner through device metadata refresh', () async {
+  test('Android Limitless watchdog keeps the admitted owner through metadata and unchanged settings refreshes',
+      () async {
     world.controller.updateRecordingDevice(null);
     await world.settle();
     SharedPreferencesUtil().uid = 'capture-test-owner';
@@ -115,9 +117,22 @@ void main() {
     expect(connection.captureIsCurrent, same(admitted));
     expect(admitted?.call(), isTrue);
 
-    SharedPreferencesUtil().uid = 'replaced-test-owner';
+    await world.controller.onTranscriptionSettingsChanged();
+    expect(world.controller.activeRecordingId, recording);
+    expect(connection.captureIsCurrent, same(admitted));
+
+    await SharedPreferencesUtil().saveCustomSttConfig(
+      const CustomSttConfig(provider: SttProvider.customLive, url: 'wss://changed-stt.example.test'),
+    );
     expect(admitted?.call(), isFalse);
-    await world.controller.pauseCapture();
+    await world.controller.onTranscriptionSettingsChanged();
+    final replacement = connection.captureIsCurrent;
+    expect(replacement, isNot(same(admitted)));
+    expect(replacement?.call(), isTrue);
+
+    SharedPreferencesUtil().uid = 'replaced-test-owner';
+    expect(replacement?.call(), isFalse);
+    await world.controller.onTranscriptionSettingsChanged();
     expect(connection.captureIsCurrent, isNull);
   });
 
@@ -174,6 +189,32 @@ void main() {
     final disk = wals.where((w) => w.storage == WalStorage.disk).single;
     final bytes = await File('${directory.path}/${disk.filePath}').readAsBytes();
     expect(bytes, [80, 0, 0, 0, ...List<int>.generate(80, (i) => i)]);
+  });
+
+  test('a reused producer buffer delivers every burst frame without a timer per packet', () async {
+    final timersBefore = world.scheduler.pendingTimers.length;
+    final raw = Uint8List(83);
+    for (var i = 0; i < 100; i++) {
+      raw[0] = i & 0xff;
+      raw[1] = (i >> 8) & 0xff;
+      raw[2] = i & 0xff;
+      for (var b = 3; b < raw.length; b++) {
+        raw[b] = (i + b) & 0xff;
+      }
+      world.deviceConnection!.emitRawAudio(raw);
+    }
+    raw.fillRange(0, raw.length, 255);
+
+    final frames = world.wal.syncs.phone.testFrames;
+    expect(frames, hasLength(100));
+    expect(world.socket!.sentBinary, hasLength(100));
+    for (var i = 0; i < 100; i++) {
+      final expected = [for (var b = 3; b < 83; b++) (i + b) & 0xff];
+      expect(frames[i].payload, expected);
+      expect(world.socket!.sentBinary[i], expected);
+      expect(identical(frames[i].payload, world.socket!.sentBinary[i]), isTrue);
+    }
+    expect(world.scheduler.pendingTimers.length - timersBefore, lessThan(2));
   });
 
   for (final foreground in [false, true]) {
@@ -331,6 +372,7 @@ class _WatchedLimitlessConnection extends ScriptedDeviceConnection implements Li
     required void Function() onEnabled,
     required void Function(LimitlessRealtimeHealthOutcome) report,
   }) {
+    if (this.captureIsCurrent?.call() ?? false) return;
     this.captureIsCurrent = captureIsCurrent;
     onEnabled();
   }

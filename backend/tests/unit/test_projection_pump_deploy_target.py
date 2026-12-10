@@ -209,29 +209,122 @@ def test_release_vector_expects_only_the_pump_revision():
 # --- manifest composition -------------------------------------------------------------------
 
 
+ERASE_RECOVERY_DSN = 'GO_QUEUE_ERASE_RECOVERY_DATABASE_URL'
+BATCH_INTAKE_SECRETS = {'GO_BATCH_SESSION_EDGE_KEY', 'GO_BATCH_SESSION_UID_ALLOWLIST'}
+BATCH_INTAKE_ENV = ('GO_BATCH_WORKERD_URL', 'GO_BATCH_WORKERD_AUDIENCE')
+PUMP_EXCLUDED_SECRETS = {ERASE_RECOVERY_DSN} | BATCH_INTAKE_SECRETS
+
+
 def test_prod_pump_is_integration_plus_the_dark_overrides():
     services = _prod_services()
     integration, pump = services['backend-integration'], services[PROJECTION_PUMP]
     assert list(services)[: len(FOUR)] == list(FOUR)
-    assert pump['secrets'] == integration['secrets']
+    assert PUMP_EXCLUDED_SECRETS <= integration['secrets'].keys()
+    assert set(BATCH_INTAKE_ENV) <= integration['env'].keys()
+    assert set(BATCH_INTAKE_ENV).isdisjoint(pump['env'])
+    assert pump['secrets'] == {
+        name: binding for name, binding in integration['secrets'].items() if name not in PUMP_EXCLUDED_SECRETS
+    }
     assert pump['flags'] == integration['flags']
-    assert pump['forbidden_env'] == integration['forbidden_env']
+    integration_only_logging = {
+        'BATCH_PIPELINE_PROJECTION_PHASE_SAMPLE_ENABLED',
+        'BATCH_PIPELINE_PROJECTION_PHASE_SAMPLE_PERCENT',
+        'BATCH_POLICY_KILL_SWITCH_LOG_ON_CHANGE_ENABLED',
+    }
+    # SCA-3508 (c'): the pump has no certificate site, so it drops the certificate binding.
+    no_certificate_site = {'BPP_CERT_MODE'}
+    migration_epoch_key = 'FIRESTORE_MIGRATION_EPOCH'
+    assert pump['forbidden_env'] == [
+        *integration['forbidden_env'],
+        ERASE_RECOVERY_DSN,
+        *sorted(BATCH_INTAKE_SECRETS),
+        *BATCH_INTAKE_ENV,
+        *sorted(integration_only_logging),
+        *sorted(no_certificate_site),
+        migration_epoch_key,
+    ]
+    assert not no_certificate_site & set(pump['env'])
+    assert migration_epoch_key not in pump['env']
     assert pump['service_account'] == integration['service_account']
     train_pins = {'BATCH_ACCOUNT_PRIVACY_WRITER_ENABLED', 'BATCH_PROJECTION_OUTBOX'}
-    # The one-key activation keeps the dark successor's silence-skip value (SCA-3318).
+    live_title_key = 'CONVERSATIONS_V3_LIVE_TITLE'
+    fast_finish_key = 'CONVERSATIONS_V3_FAST_FINISH'
+    long_finish_pins = {
+        'CONVERSATIONS_V3_FAST_FINISH_LONG_PERCENT': {'value': '25', 'category': 'rollout'},
+        'CONVERSATIONS_V3_FAST_FINISH_LONG_DAILY_SECONDS': {'value': '7200', 'category': 'config'},
+    }
+    # The dark pump keeps the dark successor's silence-skip value (SCA-3318).
+    recovery_empty_switches = {
+        'BATCH_PIPELINE_LANGUAGE_GUARDED_EMPTY_CLOSE_ENABLED',
+        'BATCH_PIPELINE_TWO_RECOGNIZER_EMPTY_CLOSE_ENABLED',
+    }
+    for name in recovery_empty_switches:
+        assert integration['env'][name] == {'value': 'true', 'category': 'rollout'}
+        assert pump['env'][name] == {'value': 'false', 'category': 'rollout'}
+    # SCA-4790 (David 2026-12-04): PR1 activates on integration and sync only; the pump stays off.
+    first_week_key = 'FIRST_WEEK_SUMMARY_GUARANTEE_ENABLED'
+    assert integration['env'][first_week_key] == {'value': 'true', 'category': 'ops_kill'}
+    assert pump['env'][first_week_key] == {'value': 'false', 'category': 'ops_kill'}
     overridden = (
         set(ACTIVE_OVERRIDES)
+        | integration_only_logging
+        | no_certificate_site
+        | set(BATCH_INTAKE_ENV)
+        | recovery_empty_switches
         | {
             'BATCH_PIPELINE_INDEPENDENT_LANGUAGE_RECOVERY_ENABLED',
             'BATCH_PIPELINE_SILENCE_READ_SKIP_ENABLED',
             'BATCH_PIPELINE_SERVING_PROJECTION_SWEEP',
+            'BATCH_PIPELINE_SERVING_TICK_SECONDS',
+            'BATCH_VENDOR_ROUTE_TABLE',
+            'BATCH_PIPELINE_MERGE_CATCH_UP_DEPTH',
+            live_title_key,
+            fast_finish_key,
+            first_week_key,
+            migration_epoch_key,
         }
         | train_pins
+        | set(long_finish_pins)
     )
     assert set(pump['env']) - set(integration['env']) <= overridden
     for name in set(integration['env']) - overridden:
         assert pump['env'][name] == integration['env'][name], name
-    for name, value in ACTIVE_OVERRIDES.items():
+    # SCA-6173: integration drains at catch-up depth 16; the pump stays pinned at 1.
+    assert integration['env']['BATCH_PIPELINE_MERGE_CATCH_UP_DEPTH']['value'] == '16'
+    assert pump['env']['BATCH_PIPELINE_MERGE_CATCH_UP_DEPTH']['value'] == '1'
+    # SCA-4928: the pump retains its prior tick and full vendor route table.
+    assert pump['env']['BATCH_PIPELINE_SERVING_TICK_SECONDS'] == {'value': '10', 'category': 'rollout'}
+    route_table = pump['env']['BATCH_VENDOR_ROUTE_TABLE']
+    assert route_table['category'] == 'rollout'
+    assert json.loads(route_table['value']) == json.loads(
+        (BACKEND / 'deploy/batch-pipeline/vendor_route_table.prod.json').read_text()
+    )
+    # SCA-4316: each lane keeps its serving title setting.
+    backfill_env = services['backend-sync-backfill']['env']
+    assert integration['env'][live_title_key]['value'] == 'off'
+    assert backfill_env[live_title_key]['value'] == 'on'
+    assert pump['env'][live_title_key] == {'value': 'on', 'category': 'ops_kill'}
+    # Fast Finish is on for the serving API lanes, Sync, and Sync Backfill.
+    fast_finish_on = {'value': 'on', 'category': 'ops_kill'}
+    assert services['backend']['env'][fast_finish_key] == fast_finish_on
+    assert integration['env'][fast_finish_key] == fast_finish_on
+    assert services['backend-sync']['env'][fast_finish_key] == fast_finish_on
+    assert services['backend-sync-backfill']['env'][fast_finish_key] == fast_finish_on
+    assert pump['env'][fast_finish_key] == {'value': 'cohort', 'category': 'ops_kill'}
+    # SCA-5555: the pump retains its long Finish values independently of Integration.
+    for name, entry in long_finish_pins.items():
+        assert pump['env'][name] == entry
+        assert name not in services['backend']['env']
+    for name, service in services.items():
+        if name not in {'backend', 'backend-sync', 'backend-integration', 'backend-sync-backfill', PROJECTION_PUMP}:
+            assert fast_finish_key not in service.get('env', {}), name
+    for env_name, env_config in MANIFEST['environments'].items():
+        if env_name == 'prod':
+            continue
+        for name, service in env_config.get('cloud_run', {}).get('services', {}).items():
+            assert fast_finish_key not in (service or {}).get('env', {}), (env_name, name)
+    # SCA-3318 2026-11-22: the pump is back to dark (integration's sweep carries the work).
+    for name, value in DARK_OVERRIDES.items():
         assert pump['env'][name]['value'] == value, name
     for name in train_pins:
         assert integration['env'][name]['value'] == 'false', name
@@ -306,14 +399,20 @@ def prod_state(monkeypatch):
     return RENDERER['_render_cloud_run_state'](MANIFEST['environments']['prod'])
 
 
-def test_rendered_pump_env_carries_the_activation_and_keeps_only_the_required_secrets(prod_state):
+def test_rendered_integration_keeps_four_literal_followup_slots(prod_state):
+    env = {entry['name']: entry for entry in prod_state['services']['backend-integration']['env']}
+    name = 'BATCH_PIPELINE_PROJECTION_FOLLOWUP_SLOTS'
+    assert env[name] == {'name': name, 'value': '4'}
+
+
+def test_rendered_pump_env_is_dark_and_keeps_only_the_required_secrets(prod_state):
     state = prod_state
     pump = state['services'][PROJECTION_PUMP]
     rendered = {entry['name']: entry.get('value') for entry in pump['env'] if 'value' in entry}
-    for name, value in ACTIVE_OVERRIDES.items():
+    for name, value in DARK_OVERRIDES.items():
         assert rendered[name] == value, name
     assert shape.expected_env(state) == {
-        'BATCH_PIPELINE_PROJECTION_PUMP_ENABLED': 'true',
+        'BATCH_PIPELINE_PROJECTION_PUMP_ENABLED': 'false',
         'FIRESTORE_READ_LEDGER_SERVICE': PROJECTION_PUMP,
         'OMI_PROCESS_ROLE': 'projection_pump',
     }
@@ -322,7 +421,9 @@ def test_rendered_pump_env_carries_the_activation_and_keeps_only_the_required_se
     }
     secret_names = {entry['name'] for entry in pump['env'] if 'value' not in entry}
     integration = state['services']['backend-integration']
-    assert secret_names == {entry['name'] for entry in integration['env'] if 'value' not in entry}
+    integration_secret_names = {entry['name'] for entry in integration['env'] if 'value' not in entry}
+    assert PUMP_EXCLUDED_SECRETS <= integration_secret_names
+    assert secret_names == integration_secret_names - PUMP_EXCLUDED_SECRETS
     # main.py startup's streaming STT validation requires SONIOX_API_KEY on every
     # Cloud Run role whose default streaming models include soniox.
     assert 'SONIOX_API_KEY' in secret_names
@@ -342,13 +443,18 @@ def test_deploy_step_fixes_size_and_keeps_the_service_internal():
     for flag in (
         '--cpu=2',
         '--memory=4Gi',
-        '--min-instances=4',
         '--max-instances=4',
         '--no-cpu-throttling',
         '--ingress=internal',
         '--no-allow-unauthenticated',
     ):
         assert flag in flags, flag
+    assert '--min-instances=${{ steps.pump-min-instances.outputs.value }}' in step['with']['flags']
+    steps_by_id = [s.get('id') for s in PUMP_ACTION['runs']['steps']]
+    assert steps_by_id.index('pump-min-instances') < steps_by_id.index('deploy-backend-projection-pump')
+    min_step = next(s for s in PUMP_ACTION['runs']['steps'] if s.get('id') == 'pump-min-instances')
+    assert 'BATCH_PIPELINE_PROJECTION_PUMP_ENABLED' in min_step['run']
+    assert 'value=4' in min_step['run'] and 'value=0' in min_step['run']
     assert '--allow-unauthenticated' not in flags
     assert '${{ steps.runtime-env.outputs.backend_projection_pump_identity_flags }}' in step['with']['flags']
     assert '${{ steps.runtime-env.outputs.backend_projection_pump_env_vars }}' in step['with']['env_vars']
@@ -413,7 +519,7 @@ def _live(**changes):
                 'metadata': {
                     'name': 'backend-projection-pump-aaaaaaa-17-1',
                     'annotations': {
-                        'autoscaling.knative.dev/minScale': '4',
+                        'autoscaling.knative.dev/minScale': '0',
                         'autoscaling.knative.dev/maxScale': '4',
                         'run.googleapis.com/cpu-throttling': 'false',
                     },
@@ -648,7 +754,7 @@ def _set_limit(name, value):
     [
         (lambda s: s['metadata']['annotations'].__setitem__('run.googleapis.com/ingress', 'all'), 'ingress'),
         (_set_template_annotation('autoscaling.knative.dev/maxScale', '8'), 'maxScale'),
-        (_set_template_annotation('autoscaling.knative.dev/minScale', '0'), 'minScale'),
+        (_set_template_annotation('autoscaling.knative.dev/minScale', '4'), 'minScale'),
         (_set_template_annotation('run.googleapis.com/cpu-throttling', 'true'), 'cpu-throttling'),
         (lambda s: s['metadata']['annotations'].__setitem__('run.googleapis.com/maxScale', '10'), 'service-level'),
         (lambda s: s['spec']['template']['spec'].__setitem__('timeoutSeconds', 300), 'timeoutSeconds'),
@@ -700,10 +806,8 @@ def test_shape_readback_cli_exit_codes(tmp_path, prod_state):
     state = prod_state
     (tmp_path / 'state.json').write_text(json.dumps(state))
     (tmp_path / 'iam.json').write_text(json.dumps(PRIVATE))
-    # The rendered manifest activates the pump, so the matching live candidate is the activated one.
-    (tmp_path / 'service.json').write_text(
-        json.dumps(_live(m=_set_env('BATCH_PIPELINE_PROJECTION_PUMP_ENABLED', 'true')))
-    )
+    # The rendered manifest keeps the pump dark (SCA-3318 2026-11-22), so the matching live candidate is dark.
+    (tmp_path / 'service.json').write_text(json.dumps(_live()))
     argv = [
         '--service',
         str(tmp_path / 'service.json'),
@@ -715,6 +819,12 @@ def test_shape_readback_cli_exit_codes(tmp_path, prod_state):
         str(tmp_path / 'state.json'),
     ]
     assert shape.main(argv) == 0
+    # An activated live pump does not match the dark rendered state.
+    (tmp_path / 'service.json').write_text(
+        json.dumps(_live(m=_set_env('BATCH_PIPELINE_PROJECTION_PUMP_ENABLED', 'true')))
+    )
+    assert shape.main(argv) == 1
+    (tmp_path / 'service.json').write_text(json.dumps(_live()))
     (tmp_path / 'iam.json').write_text(json.dumps({'bindings': [{'role': 'r', 'members': ['allUsers']}]}))
     assert shape.main(argv) == 1
     (tmp_path / 'state.json').write_text('{}')
@@ -1130,19 +1240,24 @@ def test_cap_recovery_quoted_etag_round_trip(tmp_path, monkeypatch, inverse_read
         assert fixture.cap_requests == []
 
 
-def test_claimed_sibling_skip_ships_dark_on_integration_until_activation():
-    """SCA-3544: #25920 is default-on in code; prod integration (and the pump derived from it) pin it false."""
+def test_claimed_sibling_skip_pins_are_explicit_on_every_role():
+    """SCA-3544: the skip stays on for sync only; backend (SCA-3555) and integration (16:16Z rollback) pin false.
+
+    The pump derives its value from integration. Every role keeps an explicit key because main reads an
+    absent key as ON and Cloud Run merges env.
+    """
     services = _prod_services()
-    # SCA-3555: backend and backend-sync too, since main reads an absent key as on.
+    false_pins = {'backend': 'false', 'backend-integration': 'false', PROJECTION_PUMP: 'false'}
     for name in ('backend', 'backend-sync', 'backend-integration', PROJECTION_PUMP):
-        assert services[name]['env']['BATCH_PIPELINE_FOLLOWUP_CLAIMED_SIBLING_SKIP_ENABLED']['value'] == 'false', name
+        expected = false_pins.get(name, 'true')
+        assert services[name]['env']['BATCH_PIPELINE_FOLLOWUP_CLAIMED_SIBLING_SKIP_ENABLED']['value'] == expected, name
 
 
-def test_pump_one_key_activation_keeps_dark_successor_values():
-    """SCA-3318 step 2: only the pump selector turns on; silence skip stays at the dark successor's false."""
+def test_pump_is_dark_again_and_keeps_dark_successor_values():
+    """SCA-3318 2026-11-22: the pump selector is back off; the rest of the dark successor is unchanged."""
     services = _prod_services()
     pump = services[PROJECTION_PUMP]['env']
-    assert pump['BATCH_PIPELINE_PROJECTION_PUMP_ENABLED'] == {'value': 'true', 'category': 'rollout'}
+    assert pump['BATCH_PIPELINE_PROJECTION_PUMP_ENABLED'] == {'value': 'false', 'category': 'rollout'}
     assert pump['BATCH_PIPELINE_SILENCE_READ_SKIP_ENABLED'] == {'value': 'false', 'category': 'ops_kill'}
     assert pump['BATCH_PIPELINE_SERVING_ENABLED'] == {'value': 'false', 'category': 'rollout'}
     for key in ('BATCH_ACCOUNT_PRIVACY_WRITER_ENABLED', 'BATCH_PROJECTION_OUTBOX'):
@@ -1314,7 +1429,21 @@ def _with_pump_flag(revision, value):
     for entry in revision['spec']['containers'][0]['env']:
         if entry['name'] == 'BATCH_PIPELINE_PROJECTION_PUMP_ENABLED':
             entry['value'] = value
+    if value == 'true':
+        revision['metadata']['annotations']['autoscaling.knative.dev/minScale'] = '4'
     return revision
+
+
+def test_shape_readback_requires_fixed_min_when_pump_enabled():
+    active_env = {**MANIFEST_ENV, 'BATCH_PIPELINE_PROJECTION_PUMP_ENABLED': 'true'}
+    service_zero = _live()
+    for entry in service_zero['spec']['template']['spec']['containers'][0]['env']:
+        if entry['name'] == 'BATCH_PIPELINE_PROJECTION_PUMP_ENABLED':
+            entry['value'] = 'true'
+    assert any('minScale' in err for err in _evaluate(service_zero, env=active_env))
+    service_four = copy.deepcopy(service_zero)
+    service_four['spec']['template']['metadata']['annotations']['autoscaling.knative.dev/minScale'] = '4'
+    assert _evaluate(service_four, env=active_env) == []
 
 
 @pytest.mark.parametrize('value, accepted', [('true', True), ('false', True), ('True', False), ('yes', False)])
@@ -1362,17 +1491,17 @@ def test_pinned_inverse_refuses_a_secret_backed_pump_flag(inverse_readback):
         inverse.verify(service, candidate, iam, expected, before_first_pin=False)
 
 
-def test_integration_serving_sweep_is_off_and_the_pump_keeps_its_loop():
-    """SCA-3318 step 3: only the literal 'off' disables the serving sweep; the pump's loop runs in pump mode."""
+def test_integration_keeps_its_serving_sweep_while_the_pump_is_dark():
+    """SCA-3318 2026-11-22: sweep-off was rolled back; integration's sweep is explicitly on and the pump is dark."""
     services = _prod_services()
     assert services['backend-integration']['env']['BATCH_PIPELINE_SERVING_PROJECTION_SWEEP'] == {
-        'value': 'off',
+        'value': 'true',
         'category': 'ops_kill',
     }
     assert services[PROJECTION_PUMP]['env']['BATCH_PIPELINE_SERVING_PROJECTION_SWEEP'] == {
         'value': 'true',
         'category': 'ops_kill',
     }
-    assert services[PROJECTION_PUMP]['env']['BATCH_PIPELINE_PROJECTION_PUMP_ENABLED']['value'] == 'true'
+    assert services[PROJECTION_PUMP]['env']['BATCH_PIPELINE_PROJECTION_PUMP_ENABLED']['value'] == 'false'
     for name in ('backend', 'backend-sync', 'backend-sync-backfill'):
         assert 'BATCH_PIPELINE_SERVING_PROJECTION_SWEEP' not in services[name]['env'], name

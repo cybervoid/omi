@@ -106,6 +106,39 @@ def test_post_speech_latency_excludes_time_before_acceptance_and_open_speech(ena
     assert receipt['closed_latency'] == expected
 
 
+@pytest.mark.parametrize(
+    'trigger,changes,population',
+    [
+        ('sync_update', {}, 'ordinary_sync'),
+        ('capture_end', {}, 'other'),
+        ('sync_update', {'sync_merged_from': ['donor']}, 'other'),
+        ('sync_update', {'v3_derived': True}, 'other'),
+        ('sync_update', {'go_finalization_custody': {}}, 'other'),
+    ],
+)
+def test_closed_latency_labels_the_ordinary_python_comparator(trigger, changes, population):
+    row = {
+        **debt(),
+        'source': 'omi',
+        'data_protection_level': 'standard',
+        'finished_at': datetime.fromtimestamp(150, timezone.utc),
+        'sync_content_revision': 1,
+        **changes,
+    }
+    write = {
+        'status': 'completed',
+        'summary_output_present': True,
+        'relevance_decision': {'trigger': trigger},
+    }
+    receipt = delivery.merge_result(row, write, 'u', now=200)
+    assert receipt['population'] == population
+    counter = delivery.CLOSED_LATENCY.labels(receipt['lane'], 'python', population)
+    before = next(sample.value for sample in counter.collect()[0].samples if sample.name.endswith('_count'))
+    delivery.emit(receipt)
+    after = next(sample.value for sample in counter.collect()[0].samples if sample.name.endswith('_count'))
+    assert after == before + 1
+
+
 def test_intake_discard_never_indexes_debt_and_keep_gets_a_new_deadline(enabled):
     row = {**minimum(), 'discarded': True}
     delivery.prepare(row, 'u', now=100)
@@ -652,10 +685,10 @@ def test_emitted_continuation_cursor_keeps_rollback_shapes(rotating_repair, monk
 def _stored_after_merge(existing, write):
     """Apply the processing write's leaf mask the way Firestore stores it."""
     from google.cloud.firestore import DELETE_FIELD
-    from database.conversations import _processing_result_update_fields
+    from database.conversation_processing_result import update_fields
 
     stored = deepcopy(existing)
-    for path, value in _processing_result_update_fields(write).items():
+    for path, value in update_fields(write).items():
         *parents, leaf = path.split('.')
         node = stored
         for name in parents:

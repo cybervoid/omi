@@ -3,9 +3,6 @@ package main
 import (
 	"bytes"
 	"compress/zlib"
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/hkdf"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -19,6 +16,7 @@ import (
 )
 
 const maxCorpusBytes = 16 * 1024 * 1024
+const maxObservationBytes = 128 * 1024 * 1024
 
 type replayInput struct {
 	backend    string
@@ -47,12 +45,8 @@ func prepareReplay(backend, corpus, output, testKey string, includeValues bool) 
 	if err != nil {
 		return replayInput{}, err
 	}
-	hostname, err := os.Hostname()
-	if err != nil {
-		return replayInput{}, fmt.Errorf("check replay corpus host: %w", err)
-	}
 	trustedFixture := filepath.Dir(canonical) == fixtureDir && ciReplayCorpusAllowed(filepath.Base(canonical))
-	if pathErr := validateCorpusPath(backend, canonical, testKey, includeValues, hostname, isCI()); pathErr != nil {
+	if pathErr := validateCorpusPath(backend, canonical, testKey, includeValues, tailscaleSelfName, isCI()); pathErr != nil {
 		return replayInput{}, pathErr
 	}
 	var data []byte
@@ -83,7 +77,7 @@ func findBackend(configured, corpus string) (string, error) {
 	for _, root := range []string{cwd, filepath.Dir(corpus)} {
 		for dir := root; ; dir = filepath.Dir(dir) {
 			dirBackend := filepath.Join(dir, "backend")
-			if info, err := os.Stat(filepath.Join(dirBackend, "testing", "finalization_replay", "driver.py")); err == nil && info.Mode().IsRegular() {
+			if info, err := os.Stat(filepath.Join(dirBackend, "main.py")); err == nil && info.Mode().IsRegular() {
 				return filepath.EvalSymlinks(dirBackend)
 			}
 			if dir == filepath.Dir(dir) {
@@ -147,12 +141,42 @@ func loadCorpus(path string) (data []byte, err error) {
 	return data, err
 }
 
-func validateCorpusLocation(backend, corpus, testKey string, includeValues bool, data []byte) error {
-	hostname, err := os.Hostname()
+func loadObservationFile(path string, private bool) (data []byte, resultErr error) {
+	canonical, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return fmt.Errorf("check replay corpus host: %w", err)
+		return nil, fmt.Errorf("resolve diagnostic observations: %w", err)
 	}
-	if err = validateCorpusPath(backend, corpus, testKey, includeValues, hostname, isCI()); err != nil {
+	canonical, err = filepath.Abs(canonical)
+	if err != nil {
+		return nil, fmt.Errorf("resolve diagnostic observation path: %w", err)
+	}
+	if _, validationErr := outsideWorktree(canonical); validationErr != nil {
+		return nil, errors.New("diagnostic observations must be outside Git worktrees")
+	}
+	file, err := os.Open(canonical)
+	if err != nil {
+		return nil, fmt.Errorf("open diagnostic observations: %w", err)
+	}
+	defer func() { resultErr = errors.Join(resultErr, file.Close()) }()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("inspect diagnostic observations: %w", err)
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxObservationBytes {
+		return nil, errors.New("diagnostic observations must be a regular file of at most 128 MiB")
+	}
+	if private && info.Mode().Perm() != 0o600 {
+		return nil, errors.New("private observations must have mode 0600")
+	}
+	data, err = io.ReadAll(io.LimitReader(file, maxObservationBytes+1))
+	if len(data) > maxObservationBytes {
+		return nil, errors.New("diagnostic observations exceed 128 MiB")
+	}
+	return data, err
+}
+
+func validateCorpusLocation(backend, corpus, testKey string, includeValues bool, data []byte) error {
+	if err := validateCorpusPath(backend, corpus, testKey, includeValues, tailscaleSelfName, isCI()); err != nil {
 		return err
 	}
 	fixtureDir, err := replayFixtureDir(backend)
@@ -166,7 +190,7 @@ func validateCorpusLocation(backend, corpus, testKey string, includeValues bool,
 	return nil
 }
 
-func validateCorpusPath(backend, corpus, testKey string, includeValues bool, hostname string, ci bool) error {
+func validateCorpusPath(backend, corpus, testKey string, includeValues bool, selfName func() string, ci bool) error {
 	fixtureDir, err := replayFixtureDir(backend)
 	if err != nil {
 		return err
@@ -184,7 +208,7 @@ func validateCorpusPath(backend, corpus, testKey string, includeValues bool, hos
 	if _, pathErr := outsideWorktree(corpus); pathErr != nil {
 		return errors.New("only reviewed synthetic corpora may be replayed from Git")
 	}
-	if hostErr := ownerCorpusHostAllowed(hostname, false); hostErr != nil {
+	if hostErr := ownerCorpusHostAllowed(selfName, false); hostErr != nil {
 		return hostErr
 	}
 	if includeValues || testKey == "" {
@@ -199,17 +223,10 @@ func validateCorpusPath(backend, corpus, testKey string, includeValues bool, hos
 }
 
 func ownerCorpusPath(dir string) (string, error) {
-	if isCI() {
-		return "", errors.New("owner corpora are disabled in CI")
-	}
-	hostname, err := os.Hostname()
-	if err != nil {
-		return "", fmt.Errorf("check owner corpus host: %w", err)
-	}
-	if policyErr := ownerCorpusHostAllowed(hostname, isCI()); policyErr != nil {
+	if policyErr := ownerCorpusHostAllowed(tailscaleSelfName, isCI()); policyErr != nil {
 		return "", policyErr
 	}
-	dir, err = filepath.EvalSymlinks(dir)
+	dir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return "", fmt.Errorf("resolve owner corpus directory: %w", err)
 	}
@@ -251,16 +268,6 @@ func isCIWith(getenv func(string) string) bool {
 
 func ciReplayCorpusAllowed(name string) bool {
 	return name == "admission-parity.json" || name == "conformance-gaps.json"
-}
-
-func ownerCorpusHostAllowed(hostname string, ci bool) error {
-	if ci {
-		return errors.New("owner corpora are disabled in CI")
-	}
-	if strings.Split(hostname, ".")[0] != "m5-mbp" {
-		return errors.New("owner corpora may only be opened on m5-mbp")
-	}
-	return nil
 }
 
 func validateOwnerCorpus(data []byte, testKey string) error {
@@ -346,23 +353,7 @@ func readOwnerTestKey(path string) (key string, err error) {
 // internal/platform/crypt. Tools stay standard-library-only, so the Python-generated
 // known-answer test keeps this small compatibility reader tied to that contract.
 func decryptOwnerTranscript(uid, envelope string, compressed bool, secret string) error {
-	sealed, err := base64.StdEncoding.Strict().DecodeString(envelope)
-	if err != nil {
-		return errors.New("invalid base64 envelope")
-	}
-	key, err := hkdf.Key(sha256.New, []byte(secret), []byte(uid), "user-data-encryption", 32)
-	if err != nil {
-		return err
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return err
-	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil || len(sealed) < aead.NonceSize()+aead.Overhead() {
-		return errors.New("invalid encrypted envelope")
-	}
-	plain, err := aead.Open(nil, sealed[:aead.NonceSize()], sealed[aead.NonceSize():], nil)
+	plain, err := decryptReplayEnvelope(uid, envelope, secret)
 	if err != nil {
 		return errors.New("encrypted envelope authentication failed")
 	}
@@ -463,7 +454,7 @@ func syntheticDigests() map[string]string {
 	// as synthetic, including the decoded contents of encrypted fixture records.
 	return map[string]string{
 		"admission-parity.json": "3d9d4ffec0a1053bbca24f481f0c776d5c5acc97ebc3b18020b369e7b313e9ab",
-		"conformance-gaps.json": "63c7b644b63985ae1f9434f7c0d6e6730fbb52b388572a56235e479aab53a160",
+		"conformance-gaps.json": "0164e17d82dc267a33f9a0dce768d5cf573527a8e873ad6026f6be8b42cdc161",
 		"held-out.json":         "a1ae0f2357f1f4debc04be7fb09487da966c8660e90738ae4b225f4948193ce9",
 	}
 }

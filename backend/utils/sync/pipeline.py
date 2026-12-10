@@ -1,3 +1,8 @@
+# LIFECYCLE: one-time
+# DELETE-AFTER: https://github.com/BasedHardware/omi/issues/25578
+# RETIRING: legacy sync is dark in production (rollout_cohorts/_ramp legacy_sync=dark);
+# the batch pipeline serves every sync upload. Do not add behaviour or route work here.
+# Deletion is tracked in SCA-2965; tests/unit/test_sync_legacy_import_ratchet.py freezes it.
 """Sync local-files pipeline: decode → VAD → fair-use → STT → conversation merge.
 
 Extracted from routers/sync.py so the router stays thin and utils never imports routers.
@@ -10,6 +15,7 @@ from __future__ import annotations
 from utils.stt.allowance_session import operation as allowance_operation, current as current_allowance_operation
 from utils.enrichment.admission import SyncConversationPersistenceFenced
 from utils.enrichment.admission import require_current_persistence as _require_current_conversation_persistence
+from utils.enrichment.admission import require_transcript_decoded
 from utils.enrichment.admission import run_created_webhook as _run_conversation_created_webhook
 
 from utils.conversations.silent_redrive import is_silent_redrive
@@ -20,10 +26,6 @@ from utils.sync.vad_segments import MAX_VAD_SEGMENT_SECONDS
 
 import asyncio
 import contextlib
-from utils.conversations.episode_attach_key import should_schedule, process_snapshot
-from config.episodes import episodes_enabled_for
-from config.episode_attach import noop_schedule_enabled
-from utils.sync.repeat_work_metrics import record_feature
 import hashlib
 import io
 import logging
@@ -129,7 +131,6 @@ from utils.conversations.sync_hold_completion import complete_explicit
 from utils.conversations.smart_merge_policy import refresh_owed
 from utils.enrichment.admission import ConversationAbsorbed
 from utils.conversations.relevance import sync_intake_decision
-from utils.episodes.finalize import schedule_after_finalization, schedule_synced_intake_attach
 from utils.executors import (
     db_executor,
     postprocess_executor,
@@ -1066,15 +1067,21 @@ def retrieve_vad_segments(
 
 
 @observe_sync_failures
-def _reprocess_conversation_after_update(uid: str, conversation_id: str, language: str, *, user_selected: bool = False):
+def _reprocess_conversation_after_update(
+    uid: str, conversation_id: str, language: str, *, user_selected: bool = False, first_week_forced: bool = False
+):
     """Reassess relevance and regenerate notes after sync appends."""
     from models.finalization_owner import REFUSAL as FINALIZATION_OWNER_REFUSAL
-    from models.finalization_owner import FinalizationOwnedElsewhere, python_owns_finalization
+    from models.finalization_owner import FinalizationOwnedElsewhere, NotesHandbackUnavailable, python_owns_finalization
+    from database.conversation_effect_fence import ConversationEffectFenced
+    from utils.sync import go_finalization
+    from utils.conversations.processing_trigger import REPROCESS_TRIGGERS, reprocess_trigger
 
-    conversation_data = conversations_db.get_conversation(uid, conversation_id)
+    force = user_selected or first_week_forced
+    conversation_data, go_completed, render_title = go_finalization.hold_source(uid, conversation_id, force=force)
     context = PROCESS_CONTEXT.get()
-    if conversation_data is not None and not python_owns_finalization(conversation_data):
-        raise processing_hold.finalization_owner_deferral()
+    if go_completed and conversation_data is not None:
+        return sync_result('no_op', deserialize_conversation(render_title(conversation_data)))
     if conversation_data and conversation_data.get('deleted') and conversation_data.get('sync_merged_into'):
         if context is not None:
             try:
@@ -1093,7 +1100,9 @@ def _reprocess_conversation_after_update(uid: str, conversation_id: str, languag
             # The outbox transfers custody atomically before acknowledging this donor.
             context['redirect_to' if canonical else 'defer_reason'] = canonical or 'redirect_unresolved'
             return sync_result('deferred')
-        conversation_data = conversations_db.get_sync_redirected_conversation(uid, conversation_id)
+        conversation_data = conversations_db.get_sync_redirected_conversation(
+            uid, conversation_id, include_transcript_decode_status=True
+        )
         if conversation_data:
             if not python_owns_finalization(conversation_data):
                 raise processing_hold.finalization_owner_deferral()
@@ -1107,12 +1116,15 @@ def _reprocess_conversation_after_update(uid: str, conversation_id: str, languag
         logger.info('event=sync_reprocess_callback outcome=unavailable')
         return sync_result('no_op' if conversation_data and conversation_data.get('deleted') else 'deferred')
 
+    require_transcript_decoded(conversation_data)
     if conversation_data.get(bridge_pending.FIELD):
+        conversation_data = render_title(conversation_data)
         conversation_id, conversation_data = bridge.resume_pending(uid, conversation_id, conversation_data, context)
         if conversation_data is None:
             return sync_result('deferred')
         if not python_owns_finalization(conversation_data):
             raise processing_hold.finalization_owner_deferral()
+        require_transcript_decoded(conversation_data)
 
     if repair_fenced(conversation_data):
         raise SummaryRepairSuperseded(
@@ -1124,13 +1136,16 @@ def _reprocess_conversation_after_update(uid: str, conversation_id: str, languag
             ),
         )
     if bridge_pending.live_finalization_owns(conversation_data):
-        # Live finalization owns the open row. SYNC_UPDATE would mark it
-        # completed while the socket is still adding speech, after which the
-        # finalizer skips processing that later content.
+        # The live finalizer would skip speech added after a sync completion.
+        # Leave ownership with the open recording.
         return sync_defer(context, 'open_live_target')
+
+    if go_finalization.completed_notes_for_current_revision(uid, conversation_id, conversation_data, force=force):
+        return sync_result('no_op', deserialize_conversation(render_title(conversation_data)))
 
     if context is not None and (context.get('sync_hold') or processing_hold.FIELD in conversation_data):
         context['sync_hold'] = True
+        hold_enabled = processing_hold.enabled_for(context)
         # Rollback bypasses admission, but still settles stored hold metadata
         # after success so lazy effects do not remain fenced indefinitely.
         outcome, due = (
@@ -1138,9 +1153,9 @@ def _reprocess_conversation_after_update(uid: str, conversation_id: str, languag
                 conversation_data,
                 context,
                 now=time.time(),
-                end_proven=lambda: capture_end_db.proven(uid, conversation_data),
+                end_proven=partial(capture_end_db.proven, uid, conversation_data),
             )
-            if processing_hold.enabled_for(context)
+            if hold_enabled
             else ('ready', None)
         )
         processing_hold.record(outcome)
@@ -1161,9 +1176,9 @@ def _reprocess_conversation_after_update(uid: str, conversation_id: str, languag
             return sync_result('no_op')
         context['hold_snapshot'] = processing_hold.content_snapshot(conversation_data)
 
-    # Intake already discarded a rule-settled fragment; skip the processing
-    # spend. Everything else goes through the relevance step (SYNC_UPDATE),
-    # which reassesses the whole merged transcript, so later speech promotes it.
+    conversation_data = render_title(conversation_data)
+    # Rule-settled fragments skip processing. SYNC_UPDATE reassesses the whole
+    # merged transcript so later speech can promote a previously discarded row.
     segments = conversation_data.get('transcript_segments', [])
     status = getattr(conversation_data.get('status'), 'value', conversation_data.get('status'))
     if (
@@ -1227,43 +1242,51 @@ def _reprocess_conversation_after_update(uid: str, conversation_id: str, languag
             raise SyncConversationPersistenceFenced('hold completion snapshot changed')
         return sync_refreshed(refreshed, deserialize_conversation, summary_output_present)
 
-    # Convert to Conversation object
     conversation = deserialize_conversation(conversation_data)
     # Use the same model defaults on both sides; retain fields the wire model omits.
-    episode_cohort = episodes_enabled_for(uid)
-    compare_episode = episode_cohort and noop_schedule_enabled()
-    episode_before = process_snapshot(conversation_data, conversation) if compare_episode else None
     if language == _LINEAGE_RETRY_LANGUAGE:
         language = conversation.language or 'en'
 
     silent_redrive = is_silent_redrive(conversation_data)
     was_discarded = conversation.discarded
     prior_decision = conversation_data.get('relevance_decision')
-    # process_conversation persists relevance_decision.trigger == 'sync_update'.
-    # Intake only writes 'sync_intake' (or nothing). A later WAL segment re-enters
-    # this function; that stored trigger is the already-processed signal.
-    already_sync_processed = isinstance(prior_decision, dict) and prior_decision.get('trigger') in {
-        ProcessingTrigger.SYNC_UPDATE.value,
-        ProcessingTrigger.BACKLOG_CHOICE.value,
-    }
-    # Visible rows must not accept again. A prior discard is not a visible
-    # finalization, so discarded -> visible still accepts once.
+    # A later WAL segment sees the persisted 'sync_update' and detects prior processing.
+    # Intake only writes 'sync_intake' or leaves the trigger unset.
+    already_sync_processed = isinstance(prior_decision, dict) and prior_decision.get('trigger') in REPROCESS_TRIGGERS
+    # A visible row already accepted, but a discarded row can still accept when it becomes visible.
     already_visible_finalized = already_sync_processed and not was_discarded
+    from database import batch_privacy_cert
+    from database.batch_pipeline_privacy import BatchPrivacyBlocked
+
+    try:
+        permit = batch_privacy_cert.authorize_precall(get_firestore_client, uid, (conversation_id,), 'summary_precall')
+    except BatchPrivacyBlocked as error:
+        if context is not None:
+            context['defer_reason'] = 'privacy_blocked'
+        logger.info('event=sync_reprocess_callback outcome=privacy_blocked reason=%s', error.reason.value)
+        return sync_result('deferred')
     started = time.monotonic()
     try:
-        processed_conversation = process_conversation(
-            uid=uid,
-            language_code=language or 'en',
-            conversation=conversation,
-            trigger=ProcessingTrigger.BACKLOG_CHOICE if user_selected else ProcessingTrigger.SYNC_UPDATE,
-            defer_derived_effects=silent_redrive,
-            user_kept=is_user_curated(conversation_data) or REPAIR_CONTEXT.get() is not None,
-            persistence_observer=_require_current_conversation_persistence,
-            # Deserialize drops relevance_decision. The raw row still has it:
-            # sync_update means a previous enrichment, sync_intake or absence does not.
-            prior_relevance_decision=prior_decision if isinstance(prior_decision, dict) else None,
-        )
-    except FinalizationOwnedElsewhere as error:
+        with permit, go_finalization.notes_for_processing(uid, conversation_id, conversation_data):
+            processed_conversation = process_conversation(
+                uid=uid,
+                language_code=language or 'en',
+                conversation=conversation,
+                trigger=reprocess_trigger(user_selected=user_selected, first_week_forced=first_week_forced),
+                defer_derived_effects=silent_redrive or first_week_forced,
+                first_party_only=first_week_forced,
+                user_kept=is_user_curated(conversation_data) or REPAIR_CONTEXT.get() is not None,
+                persistence_observer=_require_current_conversation_persistence,
+                # The raw row retains the prior relevance decision.
+                prior_relevance_decision=prior_decision if isinstance(prior_decision, dict) else None,
+            )
+    except BatchPrivacyBlocked as error:
+        if error is not permit.denied:
+            raise
+        if context is not None:  # refused at a model request: that request was never sent
+            context['defer_reason'] = 'privacy_blocked'
+        return sync_result('deferred')
+    except (NotesHandbackUnavailable, ConversationEffectFenced, FinalizationOwnedElsewhere) as error:
         raise processing_hold.finalization_owner_deferral() from error
     except ConversationAbsorbed as absorbed:
         if context is not None:
@@ -1313,19 +1336,6 @@ def _reprocess_conversation_after_update(uid: str, conversation_id: str, languag
     # without duplicating events on ordinary later reprocessing.
     if not silent_redrive and was_discarded and not processed_conversation.discarded:
         submit_with_context(postprocess_executor, _run_conversation_created_webhook, uid, processed_conversation)
-
-    # Episodes: the WAL row joins the live episode covering it, so Home folds it under the
-    # live row instead of a second capture's fragment. Off this lane, fail-open; a later
-    # WAL append re-runs it and is a no-op once joined.
-    schedule_episode = schedule_after_finalization(
-        uid,
-        conversation_id,
-        ProcessingTrigger.SYNC_UPDATE,
-        row=process_snapshot(conversation_data, processed_conversation) if compare_episode else None,
-        inputs_changed=should_schedule(episode_before, processed_conversation) if compare_episode else True,
-    )
-    if episode_cohort:
-        record_feature(uid, processed_conversation, 'episode_attach', 'scheduled' if schedule_episode else 'unchanged')
 
     logger.info(f'Successfully reprocessed conversation {conversation_id}')
     return sync_done(processed_conversation)
@@ -1617,7 +1627,6 @@ def process_segment(  # pyright: ignore[reportGeneralTypeIssues] — segment pip
                         lane=cap_dispatch_lane,
                         path=DispatchPath.LANGUAGE_PROBE,
                     ),
-                    cohort_key=uid,
                 ),
             )
             if (
@@ -1976,7 +1985,6 @@ def process_segment(  # pyright: ignore[reportGeneralTypeIssues] — segment pip
             ),
             finish=finish_sync_segment,
             mark_finalize=mark_finalize,
-            attach_episode=schedule_synced_intake_attach,
             acknowledge=partial(
                 acknowledge_processed_segment,
                 deferred_outcome,
@@ -2101,9 +2109,11 @@ def _reprocess_merged_conversations(
     from config.sync_reprocess import coalesce_enabled
 
     from config.demand_processing import enabled as demand_enabled
+    from utils.enrichment.outbox import FirstSummaryCallbackPending, TranscriptUnreadable, mark
 
     hold = processing_hold.scheduling_enabled()
     coalescing = (hold or coalesce_enabled() or demand_enabled(uid)) and not user_selected
+    end_tails = response.pop('_end_tails', set())
     merged = response.pop('_merged', {})
     if coalescing:
         # Partial-result IDs survive a crash after append/checkpoint but before
@@ -2126,9 +2136,9 @@ def _reprocess_merged_conversations(
         try:
             if user_selected and not lifecycle_service.restore_discarded(uid, conversation_id):
                 raise SyncConversationPersistenceFenced('selected recording no longer exists')
-            if coalescing:
-                from utils.sync.reprocess import mark
-
+            if conversation_id in end_tails and not user_selected:
+                mark(uid, conversation_id, language, end_tail=True)
+            elif coalescing:
                 mark(uid, conversation_id, language, sync_hold=hold)
             else:
                 processed = (
@@ -2141,6 +2151,10 @@ def _reprocess_merged_conversations(
                     from utils.conversations.demand_processing import promote_conversation_effects
 
                     promote_conversation_effects(uid, conversation_id)
+        except (FirstSummaryCallbackPending, TranscriptUnreadable):
+            if coalescing or user_selected:
+                raise
+            mark(uid, conversation_id, language, sync_hold=hold)
         except processing_hold.ProcessingDeferred:
             if user_selected:
                 raise
@@ -2155,6 +2169,11 @@ def _reprocess_merged_conversations(
             if on_fenced:
                 on_fenced()
             logger.info('event=sync_conversation_reprocess outcome=fenced conversation_id=%s', conversation_id)
+        except SyncAssignmentSuperseded:
+            # User authority refused this conversation's pending bridge. Its
+            # speech already landed; skip only its reprocess and keep the rest
+            # of the batch (and the job) terminal instead of erroring.
+            logger.debug('event=sync_conversation_reprocess outcome=superseded')
         except Exception as e:
             if coalescing or user_selected or is_destructive_operation_in_progress(e):
                 raise
@@ -2333,57 +2352,70 @@ def _retrieve_file_paths_v2(files: List[UploadFile], uid: str, job_id: str, *, p
         # request-level 400 makes the app retry each retained file on its own.
         raise HTTPException(status_code=400, detail={'code': 'invalid_file', 'message': 'Repeated sync filename'})
     directory = f'syncing/{uid}/{job_id}/'
-    os.makedirs(directory, exist_ok=True)
-    paths = []
-    for file in files:
-        filename = file.filename
-        if not filename:
-            raise HTTPException(status_code=400, detail={'code': 'invalid_file', 'message': 'Missing sync filename'})
-        if '/' in filename or '\\' in filename or not filename.endswith('.bin'):
-            raise HTTPException(status_code=400, detail={'code': 'invalid_file', 'message': 'Invalid sync file format'})
-        if '_' not in filename:
-            raise HTTPException(status_code=400, detail={'code': 'invalid_file', 'message': 'Invalid sync file format'})
-        try:
-            timestamp = get_timestamp_from_path(filename)
-        except CaptureTimeWindowError as error:
-            _record_capture_time_admission(error.capture_time_reason)
-            raise SyncCaptureTimeRejected() from error
-        except ValueError:
-            _record_capture_time_admission(SyncCaptureTimeReason.REJECTED_MALFORMED)
-            raise SyncCaptureTimeRejected()
+    os.makedirs(directory)
+    try:
+        paths = []
+        for file in files:
+            filename = file.filename
+            if not filename:
+                raise HTTPException(
+                    status_code=400, detail={'code': 'invalid_file', 'message': 'Missing sync filename'}
+                )
+            if '/' in filename or '\\' in filename or not filename.endswith('.bin'):
+                raise HTTPException(
+                    status_code=400, detail={'code': 'invalid_file', 'message': 'Invalid sync file format'}
+                )
+            if '_' not in filename:
+                raise HTTPException(
+                    status_code=400, detail={'code': 'invalid_file', 'message': 'Invalid sync file format'}
+                )
+            try:
+                timestamp = get_timestamp_from_path(filename)
+            except CaptureTimeWindowError as error:
+                _record_capture_time_admission(error.capture_time_reason)
+                raise SyncCaptureTimeRejected() from error
+            except ValueError:
+                _record_capture_time_admission(SyncCaptureTimeReason.REJECTED_MALFORMED)
+                raise SyncCaptureTimeRejected()
 
-        time_val = datetime.fromtimestamp(timestamp, tz=timezone.utc)
-        now = datetime.now(timezone.utc)
-        ahead_seconds = (time_val - now).total_seconds()
-        rejection = capture_time_rejection(time_val, now=now)
-        if rejection is not None and not (probe_future and rejection is SyncCaptureTimeReason.REJECTED_FUTURE):
-            # Defense in depth: the shared parser already enforces this window.
-            _record_capture_time_admission(rejection, ahead_seconds=ahead_seconds)
-            raise SyncCaptureTimeRejected()
-        if rejection is None:
-            _record_capture_time_admission(
-                (
-                    SyncCaptureTimeReason.ACCEPTED_EARLY_CLAMPED
-                    if is_early_capture_time(timestamp)
-                    else (
-                        SyncCaptureTimeReason.ACCEPTED_FUTURE_SKEW
-                        if ahead_seconds > 0
-                        else SyncCaptureTimeReason.ACCEPTED
-                    )
-                ),
-                ahead_seconds=max(0.0, ahead_seconds),
-            )
+            time_val = datetime.fromtimestamp(timestamp, tz=timezone.utc)
+            now = datetime.now(timezone.utc)
+            ahead_seconds = (time_val - now).total_seconds()
+            rejection = capture_time_rejection(time_val, now=now)
+            if rejection is not None and not (probe_future and rejection is SyncCaptureTimeReason.REJECTED_FUTURE):
+                # Defense in depth: the shared parser already enforces this window.
+                _record_capture_time_admission(rejection, ahead_seconds=ahead_seconds)
+                raise SyncCaptureTimeRejected()
+            if rejection is None:
+                _record_capture_time_admission(
+                    (
+                        SyncCaptureTimeReason.ACCEPTED_EARLY_CLAMPED
+                        if is_early_capture_time(timestamp)
+                        else (
+                            SyncCaptureTimeReason.ACCEPTED_FUTURE_SKEW
+                            if ahead_seconds > 0
+                            else SyncCaptureTimeReason.ACCEPTED
+                        )
+                    ),
+                    ahead_seconds=max(0.0, ahead_seconds),
+                )
 
-        path = f"{directory}{filename}"
+            path = f"{directory}{filename}"
+            try:
+                with open(path, "wb") as buffer:
+                    shutil.copyfileobj(file.file, buffer)
+                paths.append(path)
+            except Exception as error:
+                raise HTTPException(status_code=500, detail='Unable to stage sync file') from error
+        return paths
+    except Exception:
+        # The caller has no paths until this function returns successfully.
+        # No custody or worker handoff can use this request's staging yet.
         try:
-            with open(path, "wb") as buffer:
-                shutil.copyfileobj(file.file, buffer)
-            paths.append(path)
-        except Exception as error:
-            if os.path.exists(path):
-                os.remove(path)
-            raise HTTPException(status_code=500, detail='Unable to stage sync file') from error
-    return paths
+            shutil.rmtree(directory)
+        except OSError as error:
+            logger.error('event=sync_cleanup outcome=failed exception_type=%s', type(error).__name__)
+        raise
 
 
 def _get_sync_pipeline_semaphore(sync_lane: str = SyncLane.FRESH.value) -> asyncio.Semaphore:
@@ -3110,7 +3142,7 @@ async def run_full_pipeline_background_async(  # pyright: ignore[reportGeneralTy
                         from database.sync_cap_holds import mark_content_held
 
                         ledger_writer = mark_content_held
-                        ledger_extra = {'hold_ids': list(cap_hold_receipts)}
+                        ledger_extra = {'hold_ids': list(cap_hold_receipts), 'raw_capture_paths': raw_capture_paths}
                     completed_ledger = await run_blocking(
                         db_executor,
                         ledger_writer,
@@ -3790,7 +3822,7 @@ async def run_full_pipeline_background_async(  # pyright: ignore[reportGeneralTy
                     from database.sync_cap_holds import mark_content_held
 
                     ledger_writer = mark_content_held
-                    ledger_extra = {'hold_ids': list(cap_holds)}
+                    ledger_extra = {'hold_ids': list(cap_holds), 'raw_capture_paths': raw_capture_paths}
                 completed_ledger = await run_blocking(
                     db_executor,
                     ledger_writer,

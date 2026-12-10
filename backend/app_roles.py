@@ -36,6 +36,7 @@ from routers import (
     dream_report,
     dream_sweep,
     error_class_sweep,
+    summary_auto_retry,
     app_review_config_sweep,
     review,
     proactivity,
@@ -51,12 +52,10 @@ from routers import (
     speaker_tag_prompts,
     speaker_labels,
     people,
-    agents,
     users,
     support,
     trends,
     sync,
-    sync_worker,
     batch_pipeline,
     batch_provider_stt,
     pipeline_ledger,
@@ -64,8 +63,10 @@ from routers import (
     apps,
     payment,
     retention_offer,
+    new_owner_offer,
     yearly_switch,
     monthly_switch,
+    play_billing,
     redeem_code,
     storefront,
     integration,
@@ -193,6 +194,7 @@ ROUTER_MOUNTS: tuple[Mount, ...] = (
     Mount(dream_sweep, roles=API_WORKERS),  # Scheduler: /v2/dream-agent/sweep, canary
     Mount(candidate_integration_sweep, roles=API_WORKERS),  # Scheduler: /v2/candidate-integrations/sweep
     Mount(error_class_sweep, roles=API_WORKERS),  # Scheduler: /v2/error-class-alerts/sweep
+    Mount(summary_auto_retry, roles=API_WORKERS),  # Scheduler: /v2/summary-auto-retry/sweep
     Mount(app_review_config_sweep, roles=API_WORKERS),  # Scheduler: /v2/app-review-config/sweep
     Mount(transcribe, roles=API_REALTIME),  # /v4/listen websocket
     Mount(static_map),
@@ -224,7 +226,6 @@ ROUTER_MOUNTS: tuple[Mount, ...] = (
     Mount(people),
     Mount(notifications),
     Mount(integration),
-    Mount(agents),
     Mount(users, roles=API_WORKERS),  # Cloud Tasks: account-deletion wipes + conversation batch purges
     Mount(support),
     Mount(referrals),
@@ -244,7 +245,6 @@ ROUTER_MOUNTS: tuple[Mount, ...] = (
     Mount(updates),
     Mount(app_update),
     Mount(sync, roles=API_WORKERS),  # uploads (api) and Cloud Tasks /v2/sync-jobs/run (workers)
-    Mount(sync_worker, roles=API_WORKERS),  # OIDC backfill pull-worker control plane
     Mount(batch_pipeline, roles=API_WORKERS),  # GPU worker RPC pull and recovery tasks
     Mount(pipeline_ledger, roles=API),  # operator census and explain reads
     Mount(enrichment, roles=API_WORKERS),  # Cloud Tasks /v2/enrichment/run (lane 9; contract (a) phase 1)
@@ -257,8 +257,11 @@ ROUTER_MOUNTS: tuple[Mount, ...] = (
     Mount(auth),
     Mount(payment),
     Mount(retention_offer),
+    Mount(new_owner_offer),
+    Mount(new_owner_offer, attr='sweep_router', roles=API_WORKERS),  # Scheduler: new-owner last call
     Mount(yearly_switch),
     Mount(monthly_switch),
+    Mount(play_billing, roles=API_WORKERS),  # Pub/Sub RTDN push and Scheduler reconcile
     Mount(redeem_code),
     Mount(storefront),
     Mount(api_key_management, attr='mcp_router'),

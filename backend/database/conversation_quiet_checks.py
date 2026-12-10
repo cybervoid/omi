@@ -11,9 +11,13 @@ import math
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
+from database.quiet_check_retirement import quiet_done_fields, stage_quiet_retirement
+from utils.observability.queue_flow_transaction import stage_queue_rows, track_queue_transaction
 from google.cloud import firestore
 from prometheus_client import Counter
 
+from database.account_deletion_policy import account_deletion_marker_blocks_access
+from database.conversation_epoch import EpochWriter, bump_conversation_epochs
 from database.quiet_check_retirement import (
     quiet_check_id,
     stop_quiet_check as stop_quiet_check,
@@ -87,7 +91,7 @@ def arm_quiet_check(
     job_id = quiet_check_id(uid, conversation_id)
     job_ref = client.collection(jobs_db.FINALIZATION_JOBS_COLLECTION).document(job_id)
 
-    @firestore.transactional
+    @track_queue_transaction(firestore.transactional)
     def arm(transaction: Any) -> dict[str, Any] | None:
         row = row_ref.get(transaction=transaction).to_dict() or {}
         job = job_ref.get(transaction=transaction).to_dict() or {}
@@ -97,6 +101,11 @@ def arm_quiet_check(
             return None
         if any(
             row.get(key) for key in ('deleted', 'discarded', 'sync_merged_into', 'is_locked', 'finalization_job_id')
+        ):
+            return None
+        marker = client.collection('account_deletions').document(uid).get(transaction=transaction)
+        if account_deletion_marker_blocks_access(
+            marker_exists=marker.exists, raw_status=(marker.to_dict() or {}).get('wipe_status')
         ):
             return None
         deadline = quiet_deadline(row, timeout, uid=uid)
@@ -141,6 +150,8 @@ def arm_quiet_check(
             },
         )
         transaction.set(job_ref, updated)
+        if job.get('status') != QUIET_CHECK_STATUS:
+            stage_queue_rows(transaction, 'conversation_finalization', 'in')
         return updated | {'job_id': job_id, '_arm_outcome': 'rearmed' if job else 'created'}
 
     result = arm(client.transaction())
@@ -331,9 +342,11 @@ def _evaluate_quiet_check(
     """
     client = _client(firestore_client)
     job_ref = client.collection(jobs_db.FINALIZATION_JOBS_COLLECTION).document(job_id)
+    closed_row: dict[str, str] = {}
 
-    @firestore.transactional
+    @track_queue_transaction(firestore.transactional)
     def evaluate(transaction: Any) -> dict[str, Any]:
+        closed_row.clear()
         job = job_ref.get(transaction=transaction).to_dict() or {}
         if not python_owns_finalization(job):
             return {'status': 'done', 'reason': FINALIZATION_OWNER_REFUSAL}
@@ -347,9 +360,8 @@ def _evaluate_quiet_check(
         )
         row = row_ref.get(transaction=transaction).to_dict() or {}
         if not row or not python_owns_finalization(row):
-            transaction.update(
-                job_ref, {'status': 'quiet_done', 'reconcile_after_at': firestore.DELETE_FIELD, 'updated_at': now}
-            )
+            stage_quiet_retirement(transaction, job)
+            transaction.update(job_ref, quiet_done_fields(now))
             return {'status': 'done', 'reason': FINALIZATION_OWNER_REFUSAL if row else 'missing_conversation'}
         deadline = quiet_deadline(row, job.get('quiet_timeout_seconds'), uid=job['uid'])
         lease_expiry = jobs_db.recording_session_lease_expiry(
@@ -367,6 +379,15 @@ def _evaluate_quiet_check(
         empty = refusal == 'no_content' and serving_for('LIFECYCLE_V2_MODE', job['uid'])
         enabled_empty_exit = quiet_empty_exit_enabled() and refusal == 'no_content'
         ready = lease_expiry is not None and not active and deadline is not None and deadline <= now
+        end_due = listen_reconnect.end_due(row, now)
+        # Quiet checks can publish the close barrier for a drained producer
+        # after its lease and grace expire. Keep that wake armed until then.
+        awaiting_archive = (
+            refusal == jobs_db.SERVER_BATCH_ARCHIVE_UNREADY
+            and lease_expiry is not None
+            and deadline is not None
+            and (not ready or (end_due and not row.get('server_batch_audio_closed')))
+        )
         # Only an exact owned, closed, token-free empty archive may widen base
         # admission. No storage read occurs for any other shape or while live.
         empty_exit = bool(
@@ -384,10 +405,11 @@ def _evaluate_quiet_check(
                 ).inc()
             except Exception:
                 pass  # Telemetry cannot alter admission.
-        if refusal is not None and not (refusal == 'no_content' and (active or empty or empty_exit)):
-            transaction.update(
-                job_ref, {'status': 'quiet_done', 'reconcile_after_at': firestore.DELETE_FIELD, 'updated_at': _now()}
-            )
+        if refusal is not None and not (
+            awaiting_archive or (refusal == 'no_content' and (active or empty or empty_exit))
+        ):
+            stage_quiet_retirement(transaction, job)
+            transaction.update(job_ref, quiet_done_fields(now))
             return {'status': 'done', 'reason': refusal}
         if (
             enabled_empty_exit
@@ -401,23 +423,20 @@ def _evaluate_quiet_check(
                 if lease_expiry is not None and row.get('server_batch_audio_received') is True
                 else 'operator_review'
             )
+            stage_quiet_retirement(transaction, job)
             transaction.update(
                 job_ref,
                 {
-                    'status': 'quiet_done',
-                    'reconcile_after_at': firestore.DELETE_FIELD,
-                    'updated_at': now,
+                    **quiet_done_fields(now),
                     'last_failure_code': reason,
                 },
             )
             return {'status': 'done', 'reason': reason, 'exit': 'record_orphan_repair'}
         empty = empty or empty_exit
         if deadline is None:
-            transaction.update(
-                job_ref, {'status': 'quiet_done', 'reconcile_after_at': firestore.DELETE_FIELD, 'updated_at': _now()}
-            )
+            stage_quiet_retirement(transaction, job)
+            transaction.update(job_ref, quiet_done_fields(now))
             return {'status': 'done'}
-        ready = lease_expiry is not None and not active and deadline <= now
         # Short, bounded retry for a lost admission; live sessions get a minute
         # probe so an expired lease becomes due without waiting for a reconnect.
         due = max(now + timedelta(seconds=60), deadline, lease_expiry if lease_expiry is not None and active else now)
@@ -427,11 +446,12 @@ def _evaluate_quiet_check(
             'reconcile_after_at': due,
             'updated_at': now,
         }
-        if ready and owned(row) and listen_reconnect.end_due(row, now):
+        if ready and owned(row) and end_due:
             patch: dict[str, Any] = {'server_batch_audio_closed': True}
             if not listen_reconnect.enabled():
                 patch[listen_reconnect.FIELD] = {**listen_reconnect.producer(row), 'phase': 'ended', 'deadline_at': now}
             transaction.update(row_ref, patch)
+            closed_row.update(uid=job['uid'], conversation_id=job['conversation_id'])
         transaction.set(job_ref, updated)
         return updated | {
             'job_id': job_id,
@@ -440,12 +460,17 @@ def _evaluate_quiet_check(
             'recording_session_id': (row.get('external_data') or {}).get('recording_session_id'),
             'recovery_cutoff': (
                 now
-                if listen_reconnect.end_due(row, now)
+                if end_due
                 else now - timedelta(seconds=continuation_timeout(row, quiet_timeout(job.get('quiet_timeout_seconds'))))
             ),
         }
 
-    return evaluate(client.transaction())
+    # The owner is read inside the commit, so the epoch is marked once it lands (no pending window).
+    with bump_conversation_epochs(None, (), writer=EpochWriter.SERVER_BATCH_AUDIO_CLOSE) as bump:
+        result = evaluate(client.transaction())
+        bump.bind_uid(closed_row.get('uid'))
+        bump.add(closed_row.get('conversation_id'))
+    return result
 
 
 def ensure_quiet_check_progress(job_id: str, *, firestore_client: Any = None) -> bool:
@@ -458,7 +483,7 @@ def ensure_quiet_check_progress(job_id: str, *, firestore_client: Any = None) ->
     client = _client(firestore_client)
     ref = client.collection(jobs_db.FINALIZATION_JOBS_COLLECTION).document(job_id)
 
-    @firestore.transactional
+    @track_queue_transaction(firestore.transactional)
     def repair(transaction: Any) -> bool:
         job = ref.get(transaction=transaction).to_dict() or {}
         if job.get('kind') != QUIET_CHECK_KIND or not python_owns_finalization(job):
@@ -487,7 +512,9 @@ def ensure_quiet_check_progress(job_id: str, *, firestore_client: Any = None) ->
             or not valid_generation
             or not all(isinstance(job.get(key), str) and job[key] for key in ('uid', 'conversation_id'))
         ):
-            updates.update(status='quiet_done', reconcile_after_at=firestore.DELETE_FIELD)
+            updates.update(quiet_done_fields(now, already_terminal=job.get('status') == 'quiet_done'))
+            if job.get('status') == QUIET_CHECK_STATUS:
+                stage_quiet_retirement(transaction, job)
             updates['last_failure_code'] = 'invalid_or_terminal_quiet_check'
         else:
             due = now + timedelta(seconds=60)

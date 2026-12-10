@@ -73,6 +73,8 @@ def test_short_success_indexes_after_settlement_without_forcing_notes_or_memorie
         AT,
         notes=False,
         content_hash=writers.processing_hash(row),
+        word_floor_outcomes=None,
+        tail_words=None,
     )
     processing.sync.assert_called_once_with('synthetic', 'window')
     assert 'v3_notes_written' not in row and 'v3_created_pending' not in row

@@ -233,7 +233,10 @@ def test_scheduler_records_new_transitions_without_duplicate_completion_count():
     assert queue.complete(result, lease.token, 11)
     assert queue.complete(result, lease.token, 12)
     assert registry.get_sample_value('omi_batch_pipeline_events_total', {'event': 'completed'}) == 1
-    assert registry.get_sample_value('omi_batch_pipeline_owner_wait_seconds_sum', {'relet': 'false'}) == 10
+    assert (
+        registry.get_sample_value('omi_batch_pipeline_owner_wait_seconds_sum', {'relet': 'false', 'priority': 'deep'})
+        == 10
+    )
     merge = OrderedMerge(store, metrics=metrics)
     merge.commit_next('heavy', 13)
     merge.commit_next('heavy', 14)
@@ -644,19 +647,23 @@ def test_elected_queue_sampler_follower_reads_nothing_and_hands_over(monkeypatch
     labels = {'priority': 'deep', 'worker_release': 'unscoped', 'namespace': 'unscoped'}
     samplers[0].refresh(store, clock[0])
     samplers[1].refresh(store, clock[0])
-    assert store.oldest.call_count == 6
-    assert store.oldest_retry.call_count == 3
+    assert store.oldest.call_count == 2 * len(Priority)
+    assert store.oldest_retry.call_count == len(Priority)
     assert store.ready_for_capacity.call_count == 3
     assert _deep_oldest_age(registries[0]) == 0
     assert _deep_oldest_age(registries[1]) is None
     assert registries[1].get_sample_value('omi_batch_pipeline_admissible_ready_units', labels) is None
+    backlog_labels = {**labels, 'priority': 'backlog'}
+    for family in ('oldest_age_seconds', 'ready_age_seconds', 'retry_age_seconds'):
+        assert registries[0].get_sample_value(f'omi_batch_pipeline_{family}', backlog_labels) == 0
+    assert registries[0].get_sample_value('omi_batch_pipeline_admissible_ready_units', backlog_labels) is None
     # Lease expires before the next default serving sample (40s). A follower
     # can take over in that interval; the former leader drops only its gauges.
     clock[0] += 40
     samplers[1].refresh(store, clock[0])
     samplers[0].refresh(store, clock[0])
-    assert store.oldest.call_count == 12
-    assert store.oldest_retry.call_count == 6
+    assert store.oldest.call_count == 4 * len(Priority)
+    assert store.oldest_retry.call_count == 2 * len(Priority)
     assert store.ready_for_capacity.call_count == 6
     assert _deep_oldest_age(registries[0]) is None
     assert _deep_oldest_age(registries[1]) == 0
@@ -681,7 +688,7 @@ def test_lever_zero_restores_queries_on_every_instance_and_old_freshness(monkeyp
         sampler.refresh(store, 115)
         clock[0] += 61
         assert _deep_oldest_age(registry) == 0  # old adapter freshness contract
-    assert store.oldest.call_count == 24
+    assert store.oldest.call_count == 8 * len(Priority)
     leader.acquire.assert_not_called()
 
 
@@ -740,8 +747,8 @@ def test_gpu_fallback_bounds_only_queue_queries_and_failed_samples_expire(monkey
     for instant in (100, 115, 130, 145, 160):
         clock[0] = instant
         sampler.refresh(store, instant)
-    assert store.oldest.call_count == 12
-    assert store.oldest_retry.call_count == 6
+    assert store.oldest.call_count == 4 * len(Priority)
+    assert store.oldest_retry.call_count == 2 * len(Priority)
     assert store.ready_for_capacity.call_count == 6
     assert sampler.refresh_timeliness.call_count == 5
     assert sampler.refresh_projection.call_count == 5
@@ -855,3 +862,16 @@ def test_timeliness_cohort_includes_provider_running_but_not_provider_pending():
 
     assert 'provider_running' in TIMELINESS_ACTIVE_STATES
     assert 'provider_pending' not in TIMELINESS_UNCOMMITTED_STATES
+
+
+def test_owner_wait_is_split_by_bounded_queue_class():
+    registry = CollectorRegistry()
+    metrics = QueueMetrics(registry)
+    queue = Scheduler(MemoryStore(), metrics=metrics)
+    queue.enqueue(item('fresh-unit', priority=Priority.FRESH), 0)
+    assert queue.pull(4)
+    metrics.record('leased', wait_seconds=7, priority='not-a-class')
+    count = 'omi_batch_pipeline_owner_wait_seconds_count'
+    assert registry.get_sample_value(count, {'relet': 'false', 'priority': 'fresh'}) == 1
+    assert registry.get_sample_value(count, {'relet': 'false', 'priority': 'unknown'}) == 1
+    assert registry.get_sample_value(count, {'relet': 'false', 'priority': 'deep'}) is None

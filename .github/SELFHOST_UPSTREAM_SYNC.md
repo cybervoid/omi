@@ -63,6 +63,9 @@ upstream's native conversation timing controls:
 - `CONVERSATIONS_V3_SILENCE_GAP_SECONDS=120`
 - `CONVERSATIONS_V3_LOCK_SECONDS=120`
 
-`OMI_SELFHOST_KEEP_SHORT_CONVERSATIONS=true` remains a local Home-visibility
-contract. Remove local contracts when upstream provides an equivalent and the
-canary proves it.
+The former `OMI_SELFHOST_KEEP_SHORT_CONVERSATIONS` override is retired in
+the December 10 candidate in favor of upstream's
+`CONVERSATIONS_V3_HOME_LIST_SHORT=on` and native fragment/fanout semantics.
+This is a deliberate behavior change, not an exact-equivalence claim; see
+`backend/docs/selfhost-short-conversations.md`. Remove local contracts only
+when their replacement and canary acceptance are recorded.

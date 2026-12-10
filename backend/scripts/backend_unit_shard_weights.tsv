@@ -52,7 +52,6 @@ tests/unit/test_action_item_reminder_state_notifications.py	7.7
 tests/unit/test_action_item_sync_batch_reminder.py	7.7
 tests/unit/test_action_item_tool_result_bound.py	9.7
 tests/unit/test_action_item_tools_sanitization.py	10.7
-tests/unit/test_action_item_validity.py	3.7
 tests/unit/test_action_item_vector_best_effort.py	7.7
 tests/unit/test_action_items_batch_chunking.py	3.7
 tests/unit/test_action_items_bounded_scan.py	3.7
@@ -184,7 +183,6 @@ tests/unit/test_backend_test_runner.py	3.7
 tests/unit/test_backend_unit_ci_runner.py	4.7
 tests/unit/test_backfill_conversation_owner_uid.py	2.7
 tests/unit/test_backfill_daily_summary_schedule_fields.py	2.7
-tests/unit/test_backfill_developer_api_key_memory_grants.py	2.7
 tests/unit/test_backfill_legacy_memories_cli.py	3.7
 tests/unit/test_backfill_summary_vectors.py	2.7
 tests/unit/test_backfill_sync_donor_tombstone_discarded.py	2.7
@@ -350,7 +348,6 @@ tests/unit/test_canonical_consolidation_control_state.py	3.7
 tests/unit/test_canonical_consolidation_query.py	3.7
 tests/unit/test_canonical_extraction_subject_wiring.py	7.7
 tests/unit/test_canonical_graph_state_probe.py	2.7
-tests/unit/test_canonical_kg_promotion.py	6.7
 tests/unit/test_canonical_maintenance_ordering.py	3.7
 tests/unit/test_canonical_memory_vectors.py	3.7
 tests/unit/test_canonical_required_processing_query.py	3.7
@@ -741,7 +738,6 @@ tests/unit/test_dream_minute_headroom.py	8.7
 tests/unit/test_dream_optimize_levers.py	9.7
 tests/unit/test_dream_outcomes.py	7.7
 tests/unit/test_dream_paid_ramp.py	2.7
-tests/unit/test_dream_prescan.py	8.7
 tests/unit/test_dream_provider_isolation.py	8.7
 tests/unit/test_dream_quality.py	3.7
 tests/unit/test_dream_queue.py	8.7
@@ -765,7 +761,6 @@ tests/unit/test_drift_check.py	2.7
 tests/unit/test_duplicate_capture_policy.py	11.7
 tests/unit/test_durable_queue.py	3.7
 tests/unit/test_durable_queue_substrate_contract.py	2.7
-tests/unit/test_edge_shadow.py	10.7
 tests/unit/test_edge_storm_preparation.py	2.7
 tests/unit/test_edit_tools_resilience.py	2.7
 tests/unit/test_email_preferences_routes.py	3.7
@@ -781,30 +776,7 @@ tests/unit/test_entitlement_versions.py	6.7
 tests/unit/test_env_loader.py	2.7
 tests/unit/test_episode_boundary_evidence.py	6.7
 tests/unit/test_episode_claim_read_validation.py	2.7
-tests/unit/test_episode_closed_skip.py	8.7
-tests/unit/test_episode_composer.py	6.7
-tests/unit/test_episode_eval_arms.py	4.7
-tests/unit/test_episode_eval_resilience.py	3.7
-tests/unit/test_episode_evidence.py	8.7
-tests/unit/test_episode_experiments.py	3.7
-tests/unit/test_episode_gateway_parity.py	2.7
-tests/unit/test_episode_home_read.py	6.7
-tests/unit/test_episode_live_integrity.py	9.7
-tests/unit/test_episode_notes_eval.py	2.7
-tests/unit/test_episode_notes_scale.py	8.7
-tests/unit/test_episode_output_language.py	7.7
-tests/unit/test_episode_receipts.py	2.7
 tests/unit/test_episode_segment_claim_invalidation.py	6.7
-tests/unit/test_episode_writer.py	3.7
-tests/unit/test_episode_writer_runtime.py	4.7
-tests/unit/test_episodes_client_gate.py	11.7
-tests/unit/test_episodes_finalize_paths.py	11.7
-tests/unit/test_episodes_finalizer_hook.py	10.7
-tests/unit/test_episodes_incremental_live.py	6.7
-tests/unit/test_episodes_metrics_export.py	2.7
-tests/unit/test_episodes_policy_state.py	2.7
-tests/unit/test_episodes_router.py	6.7
-tests/unit/test_episodes_service.py	16.7
 tests/unit/test_evaluation_projection_skip_malformed.py	2.7
 tests/unit/test_executors.py	2.7
 tests/unit/test_experience_summary_date_grounding.py	6.7
@@ -842,7 +814,6 @@ tests/unit/test_file_tools_sanitization.py	2.7
 tests/unit/test_final_pass_assignment.py	3.7
 tests/unit/test_final_pass_promotion.py	4.7
 tests/unit/test_final_pass_rehome.py	4.7
-tests/unit/test_final_pass_vad_compaction.py	2.7
 tests/unit/test_finalization_failure_observability.py	2.7
 tests/unit/test_finalization_replay_exhaustion.py	3.7
 tests/unit/test_finalization_replay_pagination.py	3.7
@@ -931,7 +902,6 @@ tests/unit/test_fsr_s5_action_items.py	8.7
 tests/unit/test_fsr_s5_candidates.py	7.7
 tests/unit/test_fsr_s5_conversations.py	3.7
 tests/unit/test_fsr_s6_task_reads.py	3.7
-tests/unit/test_fsr_s6_waiting_sample.py	3.7
 tests/unit/test_fsr_scope_opener.py	11.7
 tests/unit/test_fsr_wq12_batch_privacy.py	3.7
 tests/unit/test_fsr_wq17_resolve_snapshot.py	12.7
@@ -999,8 +969,6 @@ tests/unit/test_high_priority_usage_tracking.py	3.7
 tests/unit/test_historical_graph_enrichment.py	6.7
 tests/unit/test_home_salience.py	2.7
 tests/unit/test_http_timeout_defaults.py	2.7
-tests/unit/test_hume_callback_jobid.py	10.7
-tests/unit/test_hume_job_response_model.py	2.7
 tests/unit/test_idle_parakeet_failback.py	11.7
 tests/unit/test_import_isolation.py	3.7
 tests/unit/test_import_job_status_detail_enum.py	2.7
@@ -1065,7 +1033,6 @@ tests/unit/test_level_migration_batch_chunking.py	3.7
 tests/unit/test_lifecycle_clocks.py	9.7
 tests/unit/test_lifecycle_email.py	2.7
 tests/unit/test_limitless_import_idempotency.py	3.7
-tests/unit/test_list_projection.py	11.7
 tests/unit/test_list_read_budget_contract.py	12.7
 tests/unit/test_listen_account_deletion_fence.py	11.7
 tests/unit/test_listen_app_build.py	2.7
@@ -1081,7 +1048,6 @@ tests/unit/test_listen_lifecycle_rollover_isolation.py	10.7
 tests/unit/test_listen_loop_metrics.py	10.7
 tests/unit/test_listen_multichannel_mix_buffer_leak.py	9.7
 tests/unit/test_listen_no_audio_observation.py	11.7
-tests/unit/test_listen_occasion_conversations.py	12.7
 tests/unit/test_listen_parity_runtime.py	11.7
 tests/unit/test_listen_persistence.py	11.7
 tests/unit/test_listen_phone_call_instrumentation.py	10.7
@@ -1503,7 +1469,6 @@ tests/unit/test_parakeet_endpoints.py	6.7
 tests/unit/test_parakeet_failover_exhausted.py	11.7
 tests/unit/test_parakeet_gpu_worker.py	4.7
 tests/unit/test_parakeet_helm_contract.py	2.7
-tests/unit/test_parakeet_ja_window.py	4.7
 tests/unit/test_parakeet_language_gate.py	2.7
 tests/unit/test_parakeet_nim.py	2.7
 tests/unit/test_parakeet_offline_diarization.py	6.7
@@ -1636,7 +1601,6 @@ tests/unit/test_pusher_transcript_dispatch.py	10.7
 tests/unit/test_qualify_parakeet_route.py	5.7
 tests/unit/test_quality_corpus_paired_runs.py	2.7
 tests/unit/test_quiet_check_retirement.py	4.7
-tests/unit/test_rag_context_order.py	7.7
 tests/unit/test_rag_visualization.py	2.7
 tests/unit/test_ramp_controller.py	3.7
 tests/unit/test_rate_card.py	4.7
@@ -1673,7 +1637,6 @@ tests/unit/test_record_seal_sweeper_deploy.py	2.7
 tests/unit/test_record_traces.py	12.7
 tests/unit/test_recorded_span.py	7.7
 tests/unit/test_recording_sessions.py	11.7
-tests/unit/test_recover_dev_failed_sync_backfill.py	2.7
 tests/unit/test_recovered_release_sim.py	9.7
 tests/unit/test_recovery_discard_pipeline.py	11.7
 tests/unit/test_recovery_fence_managed_leg.py	2.7
@@ -1959,8 +1922,6 @@ tests/unit/test_sync_audio_conversation_tombstone_guard.py	11.7
 tests/unit/test_sync_audio_merge_job_tombstone_guard.py	12.7
 tests/unit/test_sync_backfill_alert_policy.py	2.7
 tests/unit/test_sync_backfill_inflight_limit.py	2.7
-tests/unit/test_sync_backfill_order.py	2.7
-tests/unit/test_sync_backfill_uid_sequencer.py	5.7
 tests/unit/test_sync_bridge_audio_copy.py	7.7
 tests/unit/test_sync_bridge_lifecycle.py	8.7
 tests/unit/test_sync_bridge_receipt_contention.py	2.7
@@ -1980,9 +1941,7 @@ tests/unit/test_sync_clock_run_partition.py	3.7
 tests/unit/test_sync_cloud_tasks.py	50.7
 tests/unit/test_sync_cloud_tasks_stack_ci_wiring.py	2.7
 tests/unit/test_sync_committed_replay_tool.py	2.7
-tests/unit/test_sync_completed_status.py	16.7
 tests/unit/test_sync_cross_job_assignment.py	5.7
-tests/unit/test_sync_dead_letters.py	11.7
 tests/unit/test_sync_donor_live_dedupe.py	3.7
 tests/unit/test_sync_donor_tombstone_visibility.py	11.7
 tests/unit/test_sync_empty_recovery.py	2.7
@@ -2023,7 +1982,6 @@ tests/unit/test_sync_merge_target_selection.py	12.7
 tests/unit/test_sync_minimal_redrive.py	11.7
 tests/unit/test_sync_operation_snapshot.py	12.7
 tests/unit/test_sync_opus_decode.py	3.7
-tests/unit/test_sync_owner_prefetch.py	2.7
 tests/unit/test_sync_pcm_decode.py	2.7
 tests/unit/test_sync_pending_live_bridge.py	10.7
 tests/unit/test_sync_phase_metrics.py	5.7
@@ -2034,8 +1992,6 @@ tests/unit/test_sync_poll_limit.py	12.7
 tests/unit/test_sync_processing_hold.py	9.7
 tests/unit/test_sync_recording_lineage.py	15.7
 tests/unit/test_sync_recording_session_target.py	12.7
-tests/unit/test_sync_redrive.py	2.7
-tests/unit/test_sync_redrive_endpoint.py	12.7
 tests/unit/test_sync_repeat_failure_cap.py	10.7
 tests/unit/test_sync_reprocess_coalesce.py	7.7
 tests/unit/test_sync_retired_handle_ack.py	11.7
@@ -2216,7 +2172,6 @@ tests/unit/test_wave2_owner_memory_admission.py	7.7
 tests/unit/test_wave2_recap_integration.py	7.7
 tests/unit/test_wave2_speaker_cache_integration.py	3.7
 tests/unit/test_wave2_speaker_live_integration.py	9.7
-tests/unit/test_wave2_stt_vocabulary.py	11.7
 tests/unit/test_wear_device_reminder.py	7.7
 tests/unit/test_web_tool_model_text.py	10.7
 tests/unit/test_webhook_auto_disable.py	10.7
