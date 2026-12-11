@@ -1,3 +1,4 @@
+import 'package:omi/services/capture/phone_capture_diagnostics.dart';
 import 'dart:io';
 
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
@@ -35,6 +36,7 @@ class _ForegroundFirstTaskHandler extends TaskHandler {
 
   @override
   Future<void> onStart(DateTime timestamp, TaskStarter taskStarter) async {
+    PhoneCaptureDiagnostics.shared.event(PhoneCaptureEvent.foregroundStarted);
     Logger.debug("Starting foreground task");
     await _locationCadence.onStart(refreshLocation: _locationInBackground);
   }
@@ -114,6 +116,8 @@ class _ForegroundFirstTaskHandler extends TaskHandler {
 
   @override
   Future<void> onDestroy(DateTime timestamp, bool isTimeout) async {
+    PhoneCaptureDiagnostics.shared
+        .event(PhoneCaptureEvent.foregroundDestroyed, reason: isTimeout ? 'timeout' : 'normal');
     Logger.debug("Destroying foreground task");
     // The plugin owns native teardown. An old isolate must not issue a stop
     // against a service that has since been started again.
@@ -183,6 +187,7 @@ class ForegroundUtil {
 
   static Future<ServiceRequestResult> startForegroundTask({bool microphone = false}) => _serialize(() async {
         try {
+          PhoneCaptureDiagnostics.shared.event(PhoneCaptureEvent.foregroundStarting);
           final running = await FlutterForegroundTask.isRunningService;
           if (!microphone && lazyAndroidLocationEnabled) {
             // A legacy OS service can survive its original Flutter engine.
@@ -206,9 +211,13 @@ class ForegroundUtil {
             notificationText: 'Transcription service is running in the background.',
             callback: microphone ? _startMicrophoneForegroundCallback : _startForegroundCallback,
           );
+          PhoneCaptureDiagnostics.shared.event(result is ServiceRequestSuccess
+              ? PhoneCaptureEvent.foregroundStarted
+              : PhoneCaptureEvent.foregroundFailed);
           if (result is ServiceRequestSuccess) _ownsMicrophoneTask = microphone;
           return result;
         } catch (e) {
+          PhoneCaptureDiagnostics.shared.event(PhoneCaptureEvent.foregroundFailed);
           Logger.debug('ForegroundTask start failed: $e');
           return ServiceRequestFailure(error: e.toString());
         }
@@ -224,8 +233,10 @@ class ForegroundUtil {
       });
 
   static Future<void> _stopRunningService() async {
+    PhoneCaptureDiagnostics.shared.event(PhoneCaptureEvent.foregroundStopping);
     final result = await FlutterForegroundTask.stopService();
     if (result is ServiceRequestFailure) throw StateError(result.error.toString());
+    PhoneCaptureDiagnostics.shared.event(PhoneCaptureEvent.foregroundStopped);
     _ownsMicrophoneTask = false;
   }
 }

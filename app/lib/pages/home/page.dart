@@ -102,6 +102,7 @@ import 'home_deep_links.dart';
 import 'home_navigation.dart';
 import 'home_prompt_gate.dart';
 import 'widgets/battery_info_widget.dart';
+import 'widgets/home_phone_mic_control.dart';
 
 class HomePageWrapper extends StatefulWidget {
   final String? navigateToRoute;
@@ -1055,6 +1056,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver, Ticker
                                 );
                               },
                             ),
+                          if (onHome) const HomePhoneMicControl(),
                           // Home shows an active call in its capture row; Tasks gets the slim bar.
                           if (!onHome) const ActiveCallTopBar(),
                           Expanded(

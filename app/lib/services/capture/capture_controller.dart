@@ -1,3 +1,4 @@
+import 'package:omi/services/capture/phone_capture_diagnostics.dart';
 // Realtime capture execution engine: socket streaming, STT/codec configuration,
 // permissions, geolocation, and recording-preserving recovery for live sessions.
 //
@@ -794,6 +795,9 @@ class CaptureController extends ChangeNotifier
 
   void onAppLifecycleChanged(AppLifecycleState state) {
     if (_captureControllerDisposed) return;
+    if (PhoneCaptureDiagnostics.shared.active) {
+      PhoneCaptureDiagnostics.shared.event(PhoneCaptureEvent.lifecycle, phase: state.name);
+    }
     if (state == AppLifecycleState.resumed) {
       onAppResumed();
       return;

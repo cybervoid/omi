@@ -19,6 +19,7 @@ extension _MicrophoneCapture on CaptureController {
   void _queueMicrophoneStop(String reason) {
     final sessionKey = _capture.stagedReadModel.state.active?.sessionKey;
     if (sessionKey == null) return;
+    PhoneCaptureDiagnostics.shared.event(PhoneCaptureEvent.stopQueued, reason: reason, phase: 'stop');
     unawaited(_dispatchLogged(PhoneStopRequested(reason: reason, userStop: true, sessionKey: sessionKey)));
   }
 
@@ -47,6 +48,19 @@ extension _MicrophoneCapture on CaptureController {
   }
 
   Future<void> _startMicrophoneSession() async {
+    PhoneCaptureDiagnostics.shared.begin();
+    try {
+      await _prepareAndStartMicrophoneSession();
+    } catch (_) {
+      if (PhoneCaptureDiagnostics.shared.active) {
+        PhoneCaptureDiagnostics.shared.event(PhoneCaptureEvent.startFailed, phase: 'start');
+        PhoneCaptureDiagnostics.shared.end();
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> _prepareAndStartMicrophoneSession() async {
     final sync = _wal.getSyncs().phone;
     await sync.finalizeCurrentSession();
     _bindSafetyWalRecordingSession();
@@ -64,6 +78,7 @@ extension _MicrophoneCapture on CaptureController {
       await _connectMicrophoneSocket();
       _reconcileTranscriptionKeepAlive();
     } catch (_) {
+      PhoneCaptureDiagnostics.shared.event(PhoneCaptureEvent.startFailed, phase: 'start');
       // The tap may deliver frames before recorder or socket startup finishes.
       await _finishMicrophoneInput('start_interrupted', owner: starting?.accountId, recording: starting?.recordingId);
       rethrow;
@@ -92,6 +107,7 @@ extension _MicrophoneCapture on CaptureController {
         uid != _capture.stagedReadModel.state.active?.accountId) {
       throw StateError('Capture unavailable');
     }
+    PhoneCaptureDiagnostics.shared.event(PhoneCaptureEvent.foregroundRequested, phase: 'start');
     await _sessionOwner?.setForegroundRequired(true, microphone: true);
     if (_captureControllerDisposed || intent != _micIntent || uid != _preferences.uid || _omiCallActive) {
       await _setCaptureForegroundRequired(false);
@@ -100,10 +116,12 @@ extension _MicrophoneCapture on CaptureController {
     _microphone = input;
     _micLastBytes = _now();
     final policyRevision = _preferences.capturePolicy.revision;
+    PhoneCaptureDiagnostics.shared.event(PhoneCaptureEvent.inputOpening, phase: 'start');
     await input.start((frame) {
       if (!owned() || _deletingCaptureOwner == uid) return;
       _micLastBytes = _now();
       _recordingTelemetry.observeAudio(frame.payload.length);
+      PhoneCaptureDiagnostics.shared.frame(frame.payload.length);
       _consumeCaptureFrames(
           deviceId: 'phone-mic',
           codec: BleAudioCodec.opus,
@@ -117,15 +135,23 @@ extension _MicrophoneCapture on CaptureController {
     if (!owned() || intent != _micIntent || _omiCallActive || !_phoneEnabled) throw StateError('Capture superseded');
     _micHealth?.cancel();
     _micHealth = lifetime.periodic(const Duration(seconds: 2), (timer) {
+      PhoneCaptureDiagnostics.shared.pulse();
       if (!owned() || !_phoneEnabled || _now().difference(_micLastBytes!) > const Duration(seconds: 5)) {
         timer.cancel();
         if (identical(_microphone, input)) {
+          PhoneCaptureDiagnostics.shared.event(PhoneCaptureEvent.stopQueued,
+              reason: !owned()
+                  ? 'ownership_lost'
+                  : !_phoneEnabled
+                      ? 'feature_disabled'
+                      : 'no_frames');
           _queueMicrophoneStop('capture_interrupted');
         }
       }
     });
     updateRecordingState(RecordingState.record);
     _markCaptureStarted();
+    PhoneCaptureDiagnostics.shared.event(PhoneCaptureEvent.started);
   }
 
   Future<void> _drainMicrophone() async {
@@ -134,6 +160,7 @@ extension _MicrophoneCapture on CaptureController {
     if (input == null) return;
     try {
       await input.stop();
+      PhoneCaptureDiagnostics.shared.event(PhoneCaptureEvent.drained, phase: 'stop');
     } finally {
       if (identical(_microphone, input)) _microphone = null;
       await _setCaptureForegroundRequired(false);
@@ -141,6 +168,7 @@ extension _MicrophoneCapture on CaptureController {
   }
 
   Future<void> _finishMicrophoneInput(String reason, {String? owner, String? recording}) async {
+    PhoneCaptureDiagnostics.shared.event(PhoneCaptureEvent.stopRequested, reason: reason, phase: 'stop');
     final retiringOwner = owner ?? _capture.state.active?.accountId;
     final retiringRecording = recording ?? activeRecordingId;
     try {
@@ -150,8 +178,12 @@ extension _MicrophoneCapture on CaptureController {
         recording: retiringRecording,
         retiring: reason == 'account_changed' || reason == 'start_interrupted',
       );
+      PhoneCaptureDiagnostics.shared.event(PhoneCaptureEvent.custodyConfirmed, reason: reason, phase: 'stop');
+      PhoneCaptureDiagnostics.shared.end();
       if (reason == 'account_changed') _recordingTelemetry.complete(reason: reason);
     } catch (error, stack) {
+      PhoneCaptureDiagnostics.shared.event(PhoneCaptureEvent.custodyUnconfirmed, reason: reason, phase: 'stop');
+      PhoneCaptureDiagnostics.shared.end();
       final sync = _wal.getSyncs().phone;
       if (sync is LocalWalSyncImpl && retiringOwner != null && retiringRecording != null) {
         sync.parkMicrophoneTailForRetry(owner: retiringOwner, recording: retiringRecording);

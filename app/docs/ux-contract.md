@@ -383,9 +383,14 @@ primary action (Finish: `test/widgets/finish_outcome_test.dart`).
    only when the reader has to do something or data is at risk.
 7. **One job, one path.** Two controls that do the same thing call the same function and give the
    same feedback (Finish and Wrap Up; Share and the visibility menu). The phone mic has one Start
-   (Record with Phone Mic in the sheet behind a disconnected or unpaired device pill, offered while
-   the capture layer says it may start; while it records the pill reads Phone and its running length)
-   and no Stop of its own: Finish on its Listening page, or End on its conversation, is one Finish request that
+   (Record with Phone Mic in the sheet, offered while the capture layer says it may start).
+   Home also exposes Record with Phone Mic above the list: it opens that same sheet, never starts
+   recording itself. While the phone owns capture this entry becomes a persistent recording status
+   and Finish… navigation to Listening (not a second Start and not an immediate stop); Finish on
+   Listening actually ends capture. The status labels wall-clock time since capture started as
+   Recording, distinct from transcript coverage on conversation rows; it is not proof of audio
+   durability. The header pill still opens Listening. There is no independent Stop:
+   Finish on its Listening page, or End on its conversation, is one Finish request that
    stops the phone, seals its audio and processes it, sent even when nothing was heard
    (`finishLiveCapture`, `finishPhoneCapture`). A failed Finish reports failed; it never offers to
    record again. A denied microphone says `micBlockedCannotRecord` with Open Settings.

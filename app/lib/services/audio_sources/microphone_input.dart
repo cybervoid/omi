@@ -1,3 +1,4 @@
+import 'package:omi/services/capture/phone_capture_diagnostics.dart';
 // Owns the platform microphone and encoder for one explicitly started session.
 // Its caller supplies admission checks and the shared capture frame consumer.
 import 'dart:async';
@@ -28,6 +29,7 @@ class MicrophoneInput {
   StreamSubscription<AudioInterruptionEvent>? _interruptions;
   bool _opened = false;
   bool _accepting = true;
+  bool _admissionRejected = false;
 
   Future<void> start(void Function(WalFrame) consume, void Function() interrupted, {required bool Function() admits}) =>
       _opening = _start(consume, interrupted, admits);
@@ -35,23 +37,38 @@ class MicrophoneInput {
   Future<void> _start(void Function(WalFrame) consume, void Function() interrupted, bool Function() admits) async {
     _consume = consume;
     _subscription = _bytes.stream.listen((chunk) {
-      if (!_accepting || _error != null || !admits()) return;
+      PhoneCaptureDiagnostics.shared.pcm(chunk.length);
+      if (!_accepting || _error != null) return;
+      if (!admits()) {
+        if (!_admissionRejected) PhoneCaptureDiagnostics.shared.event(PhoneCaptureEvent.admissionRejected);
+        _admissionRejected = true;
+        return;
+      }
       try {
+        PhoneCaptureDiagnostics.shared.pcm(chunk.length, admitted: true);
         _frames!.add(chunk, consume);
       } catch (error) {
+        PhoneCaptureDiagnostics.shared.event(PhoneCaptureEvent.consumerError);
         _error = error;
         interrupted();
       }
     }, onError: (Object error) {
+      PhoneCaptureDiagnostics.shared.event(PhoneCaptureEvent.streamError);
       _error = error;
       interrupted();
     }, onDone: () {
-      if (_closing == null) interrupted();
+      if (_closing == null) {
+        PhoneCaptureDiagnostics.shared.event(PhoneCaptureEvent.streamDone);
+        interrupted();
+      }
     });
     _lease = MicrophoneAccess.acquire();
     final session = await AudioSession.instance;
     _interruptions = session.interruptionEventStream.listen((event) {
-      if (event.begin && _closing == null) interrupted();
+      if (event.begin && _closing == null) {
+        PhoneCaptureDiagnostics.shared.event(PhoneCaptureEvent.audioInterruption);
+        interrupted();
+      }
     });
     if (_closing != null) return;
     await _tap.openRecorder();
@@ -81,6 +98,7 @@ class MicrophoneInput {
     }
     if (_closing != null || !admits()) throw StateError('Microphone start superseded');
     await _tap.startRecorder(codec: Codec.pcm16, sampleRate: 16000, numChannels: 1, toStream: _bytes.sink);
+    PhoneCaptureDiagnostics.shared.event(PhoneCaptureEvent.inputStarted);
   }
 
   Future<void> stop() {

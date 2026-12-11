@@ -43,7 +43,10 @@ extension _CaptureFrameRouting on CaptureController {
       );
       // No wall timer: the silence end is checked as packets arrive.
       if (batched) {
-        if (microphone) _micUsedBatch = true;
+        if (microphone) {
+          _micUsedBatch = true;
+          PhoneCaptureDiagnostics.shared.custody(wal: false, frames: frames.length);
+        }
         if (homeRowTelemetry case final telemetry?) {
           if (_homeCaptureKey case final key?) telemetry.batchFrame(key);
         }
@@ -93,7 +96,11 @@ extension _CaptureFrameRouting on CaptureController {
         _socket?.state != SocketServiceState.connected) {
       _lockedPark.holdRefusedFrame(payload);
     }
-    if (microphone && !walAccepted) throw StateError('Microphone audio could not be journaled');
+    if (microphone && walAccepted) PhoneCaptureDiagnostics.shared.custody(wal: true, frames: frames.length);
+    if (microphone && !walAccepted) {
+      PhoneCaptureDiagnostics.shared.event(PhoneCaptureEvent.walRejected);
+      throw StateError('Microphone audio could not be journaled');
+    }
 
     // Send WS. A local-preview socket may hold the frame until its verdict.
     if (_socket?.state == SocketServiceState.connected &&
