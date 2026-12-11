@@ -1,5 +1,5 @@
 // Derived by python3 tool/perf_shell.py from main.dart. Do not hand edit.
-// Extracted shell SHA256 (imports, telemetry field, builder chain): 5c80ca21b917033c0f2e26e6b8e2210b1621c1b54ff22c3c89542cb1f19c600c
+// Extracted shell SHA256 (imports, telemetry field, builder chain): a56e59839c20efa7c9089566b53c0f469ffd3888aac2049e559e7d9932ee659d
 // ignore_for_file: unused_import, unnecessary_import
 import 'package:omi/services/live_preview/live_preview_setup.dart';
 import 'package:omi/services/on_device/on_device_background.dart';
@@ -44,6 +44,7 @@ import 'package:omi/core/app_shell.dart';
 import 'package:omi/env/backend_url_override.dart';
 import 'package:omi/env/dev_env.dart';
 import 'package:omi/env/env.dart';
+import 'package:omi/env/environment_profile.dart';
 import 'package:omi/env/prod_env.dart';
 import 'package:omi/firebase_options_local.dart' as local;
 import 'package:omi/firebase_options_prod.dart' as prod;
