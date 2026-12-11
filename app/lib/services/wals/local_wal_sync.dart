@@ -14,6 +14,7 @@ import 'ring_custody_diagnostics.dart';
 import 'recording_inventory.dart';
 import 'orphan_dry_run_report.dart';
 import 'live_wal_receipt.dart';
+import 'phone_wal_first_fault.dart';
 import 'package:path/path.dart' as path;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:omi/services/experiments/orphan_audio_recovery.dart';
@@ -258,6 +259,12 @@ class LocalWalSyncImpl with WidgetsBindingObserver implements LocalWalSync {
   static const _maxStopFlushes = 8;
   int _startEpoch = 0;
   bool _stopIngressClosed = false;
+  final _phoneWalDiag = PhoneWalFirstFault();
+
+  void _observePhoneWalFault(PhoneWalStage stage, [Object? error]) {
+    if (_deviceId == 'phone-mic') _phoneWalDiag.failure(stage, error: error);
+  }
+
   Future<void>? _stopDrain;
   Timer? _stopRetryTimer;
   final void Function(WalStopDrain)? _stopDrainTelemetry;
@@ -922,6 +929,7 @@ class LocalWalSyncImpl with WidgetsBindingObserver implements LocalWalSync {
     _startEpoch++;
     _cancelStopRetry();
     _stopIngressClosed = false;
+    _phoneWalDiag.reset();
     _stopDrain = null;
     if (_initializationInFlight == null) _initialIndexAdmissionPending = true;
     _headlessIndexLoad = false;
@@ -1351,7 +1359,8 @@ class LocalWalSyncImpl with WidgetsBindingObserver implements LocalWalSync {
           break;
         }
       }
-    } catch (_) {
+    } catch (error) {
+      if (current()) _observePhoneWalFault(PhoneWalStage.stopDrain, error);
       result = WalStopDrainResult.failed;
       rethrow;
     } finally {
@@ -1408,6 +1417,7 @@ class LocalWalSyncImpl with WidgetsBindingObserver implements LocalWalSync {
       _sourceClockEpoch++;
       _nextSourceFramePosition = 0;
       _captureEvidenceGeneration++;
+      _phoneWalDiag.reset();
       await _flush(generation);
     });
   }
@@ -1762,8 +1772,12 @@ class LocalWalSyncImpl with WidgetsBindingObserver implements LocalWalSync {
         try {
           await _finalizeCurrentSession(generation);
           await _flush(generation);
-        } on FileSystemException {
+        } on FileSystemException catch (error) {
+          if (_isCurrent(generation)) _observePhoneWalFault(PhoneWalStage.phoneDrain, error);
           if (_isCurrent(generation)) _pendantBlockedByStorage = true;
+          rethrow;
+        } catch (error) {
+          if (_isCurrent(generation)) _observePhoneWalFault(PhoneWalStage.phoneDrain, error);
           rethrow;
         }
       });
@@ -1928,6 +1942,9 @@ class LocalWalSyncImpl with WidgetsBindingObserver implements LocalWalSync {
             retryReceiptlessFile ? retryReceiptlessName! : await _uniqueStorageFileName(wal, writeId: writeId);
         String? filePath = await Wal.getFilePath(fileName);
         if (filePath == null) {
+          if (wal.device == 'phone-mic' && _isCurrent(generation)) {
+            _phoneWalDiag.failure(PhoneWalStage.filePath);
+          }
           DebugLogManager.logError(
             'LocalWalSync flush error: Flush failed: cannot get file path',
             null,
@@ -1941,6 +1958,7 @@ class LocalWalSyncImpl with WidgetsBindingObserver implements LocalWalSync {
           bytes: data.length,
           admittedGeneration: generation,
           failClosedOnUnknownSpace: false,
+          phoneMicDiagnostic: wal.device == 'phone-mic',
         )) {
           if (_isPendantWal(wal)) {
             _pendantBlockedByStorage = true;
@@ -1952,6 +1970,13 @@ class LocalWalSyncImpl with WidgetsBindingObserver implements LocalWalSync {
         if (writeId != null && !retryReceiptlessFile) _liveWalWrites.add(fileName);
         var receiptlessWrite = retryReceiptlessFile || writeId == null;
         var directorySyncFailureReported = false;
+        var diagnosticStage = PhoneWalStage.writeSetup;
+        void observeWriteFailure(Object error) {
+          if (wal.device == 'phone-mic' && _isCurrent(generation)) {
+            _phoneWalDiag.failure(diagnosticStage, error: error);
+          }
+        }
+
         void reportDirectorySyncFailure(Object error) {
           final syncFailure = switch (error) {
             LiveWalDirectorySyncException failure => failure,
@@ -1986,6 +2011,7 @@ class LocalWalSyncImpl with WidgetsBindingObserver implements LocalWalSync {
           if (retryReceiptlessFile) {
             // The prior write completed, but its parent barrier failed. Keep
             // the exact file and retry only the barrier before index admission.
+            diagnosticStage = PhoneWalStage.receiptlessBarrier;
             await LiveWalReceipt.syncAudioParentDirectory(file);
             _receiptlessDirectorySyncPending.remove(wal.id);
           } else if (writeId != null) {
@@ -1993,10 +2019,13 @@ class LocalWalSyncImpl with WidgetsBindingObserver implements LocalWalSync {
             // to an overwrite. Use the reserved name even without a receipt:
             // the index may still commit, and an interrupted write cannot
             // fall through to heuristic ownership under a different account.
+            diagnosticStage = PhoneWalStage.fileCreate;
             await file.create(exclusive: true);
+            diagnosticStage = PhoneWalStage.receiptPrepare;
             try {
               digest = await LiveWalReceipt.prepare(file, wal, writeId, data);
             } catch (error) {
+              observeWriteFailure(error);
               if (_isCurrent(generation)) _emitLiveWalReceipt(WalWriteReceiptResult.publishFailed);
               reportDirectorySyncFailure(error);
               // The exclusively reserved managed name and owner-stamped index
@@ -2014,20 +2043,25 @@ class LocalWalSyncImpl with WidgetsBindingObserver implements LocalWalSync {
                     await LiveWalReceipt.syncAudioParentDirectory(file);
                   }
                 } catch (cleanupError) {
+                  observeWriteFailure(cleanupError);
                   reportDirectorySyncFailure(cleanupError);
                 }
                 rethrow;
               }
               receiptlessWrite = true;
+              diagnosticStage = PhoneWalStage.receiptlessWrite;
               await LiveWalReceipt.writeReceiptlessAudio(file, data);
             }
           }
           if (writeId == null) {
+            diagnosticStage = PhoneWalStage.receiptlessWrite;
             await LiveWalReceipt.writeReceiptlessAudio(file, data);
           } else if (digest != null) {
+            diagnosticStage = PhoneWalStage.audioWrite;
             try {
               await LiveWalReceipt.writeAudio(file, data);
             } catch (error, stackTrace) {
+              observeWriteFailure(error);
               var completeAndFlushed = false;
               if (owner != null) {
                 final binding = (id: writeId, owner: owner, digest: digest);
@@ -2075,6 +2109,7 @@ class LocalWalSyncImpl with WidgetsBindingObserver implements LocalWalSync {
             ));
           }
         } catch (e) {
+          observeWriteFailure(e);
           if (_isCurrent(generation) && receiptlessWrite && e is LiveWalDirectorySyncException) {
             try {
               if (await file.exists() &&
@@ -2120,7 +2155,14 @@ class LocalWalSyncImpl with WidgetsBindingObserver implements LocalWalSync {
     await _persistCaptureCommits(generation);
     await _evaluateRetentionPressure();
     onIndexSave?.call('index_save_started');
-    final indexSaved = await _saveWalsToFile(generation);
+    final bool indexSaved;
+    try {
+      indexSaved = await _saveWalsToFile(generation);
+    } catch (error) {
+      if (_isCurrent(generation)) _observePhoneWalFault(PhoneWalStage.indexSave, error);
+      rethrow;
+    }
+    if (!indexSaved && _isCurrent(generation)) _observePhoneWalFault(PhoneWalStage.indexSave);
     onIndexSave?.call('index_save_finished');
     final hasPendingPendantStorageWrites = _memWals().any(_isPendantWal);
     if (indexSaved && _pendantBlockedByStorage && !hasPendingPendantStorageWrites) {
@@ -2406,12 +2448,14 @@ class LocalWalSyncImpl with WidgetsBindingObserver implements LocalWalSync {
     required int bytes,
     required int admittedGeneration,
     required bool failClosedOnUnknownSpace,
+    bool phoneMicDiagnostic = false,
   }) {
     return _enqueueAdmission(
       () => _checkStorageAdmissionLocked(
         bytes: bytes,
         admittedGeneration: admittedGeneration,
         failClosedOnUnknownSpace: failClosedOnUnknownSpace,
+        phoneMicDiagnostic: phoneMicDiagnostic,
       ),
     );
   }
@@ -2420,6 +2464,7 @@ class LocalWalSyncImpl with WidgetsBindingObserver implements LocalWalSync {
     required int bytes,
     required int admittedGeneration,
     required bool failClosedOnUnknownSpace,
+    bool phoneMicDiagnostic = false,
   }) async {
     if (!_isCurrent(admittedGeneration)) return false;
     final retained = _pendingDiskWalCount + _admissionReservations.length;
@@ -2454,6 +2499,13 @@ class LocalWalSyncImpl with WidgetsBindingObserver implements LocalWalSync {
       return true;
     }
 
+    if (phoneMicDiagnostic) {
+      _phoneWalDiag.failure(PhoneWalStage.admission,
+          retentionReason: blockReason,
+          freeBytes: free,
+          reservedBytes: _admissionReservations.fold<int>(0, (a, b) => a + b),
+          proposedBytes: bytes);
+    }
     _admissionBlockedCount++;
     _retentionRisk = WalRetentionRisk(
       engagedAt: _retentionRisk?.engagedAt ?? _now(),
@@ -3078,7 +3130,8 @@ class LocalWalSyncImpl with WidgetsBindingObserver implements LocalWalSync {
       for (var attempt = 0; attempt < 2; attempt++) {
         try {
           await _flush(generation);
-        } catch (_) {
+        } catch (error) {
+          if (_isCurrent(generation)) _observePhoneWalFault(PhoneWalStage.finishDrain, error);
           if (attempt == 1) rethrow;
           continue;
         }
@@ -3536,6 +3589,15 @@ class LocalWalSyncImpl with WidgetsBindingObserver implements LocalWalSync {
                     .fold<int>(0, (n, w) => n + w.totalFrames) >=
             _maxPendantBufferedFrames;
     if (_stopIngressClosed || blockedMicrophone) {
+      if (_deviceId == 'phone-mic') {
+        _phoneWalDiag.refusal(
+          stopIngressClosed: _stopIngressClosed,
+          storageBlocked: _pendantBlockedByStorage,
+          retentionReason: _retentionRisk?.reason,
+          bufferedCount: _frames.length +
+              _wals.where((w) => w.device == _deviceId && w.data.isNotEmpty).fold<int>(0, (n, w) => n + w.totalFrames),
+        );
+      }
       _lastFrameAccepted = false;
       return frame;
     }
