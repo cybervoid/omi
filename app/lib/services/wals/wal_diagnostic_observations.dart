@@ -1,6 +1,7 @@
 part of 'local_wal_sync.dart';
 
-// Diagnostics only: no admission, durability or ownership decisions.
+// Owns capture-adjacent WAL diagnostic forwarding and observation payloads.
+// Admission, durability and custody decisions remain in LocalWalSyncImpl.
 extension _WalDiagnosticObservations on LocalWalSyncImpl {
   void _observePhoneWalFault(PhoneWalStage stage, [Object? error]) {
     if (_deviceId == 'phone-mic') _phoneWalDiag.failure(stage, error: error);
