@@ -30,6 +30,7 @@ from utils.conversations.speaker_clips import verified_speech_seconds
 from utils.conversations.speaker_embed_order import paced_clips
 from utils.conversations.speaker_sync_store import single_store_placements
 from utils.conversations.speaker_window_cohort import per_window_evidence
+from utils.conversations import speaker_source_integration
 from utils.conversations.speaker_source_context import SourceResolutionContext, is_source_derived
 from utils.speakers import processing as speaker_evidence
 
@@ -1324,13 +1325,13 @@ def _resolve(
     source_reader = None
     authorities = {}
     if sources is not None:
-        from utils.conversations.speaker_source_integration import make_reader, authorize_placements
-
-        authorities = authorize_placements(sources.inventory, placements, segments)
+        authorities = speaker_source_integration.authorize_placements(sources.inventory, placements, segments)
         abstained.update(s.id for s in segments if s.id and s.id not in authorities)
         pending = [s for s in pending if s.id in authorities]
         keys.update({sid: sources.inventory.cache_key(a) for sid, a in authorities.items()})
-        source_reader = make_reader(sources, deadline=deadline, authorities=authorities)
+        source_reader = speaker_source_integration.make_reader(
+            sources, deadline=deadline, authorities=authorities, pending=pending
+        )
     elif pending:
         read_session = _verified_read_session(
             uid,

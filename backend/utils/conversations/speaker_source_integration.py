@@ -7,6 +7,13 @@ existing placement policy; this layer can only narrow its proven windows.
 from decimal import Decimal
 import json
 import logging
+import time
+
+from config import batch_conversation_speakers, refactor_modes
+from utils.conversations import speaker_sync_store
+from utils.conversations.speaker_source_budget import install_document_allowance, selected_objects
+from utils.conversations import speaker_source_reader, speaker_source_decode
+from utils.other import audio_chunks
 
 from utils.conversations.audio_inventory import chunk_actual_bounds
 from utils.conversations.speaker_source_inventory import InventoryRefusal
@@ -51,10 +58,6 @@ def _covers(route, window):
 
 
 def authorize_placements(inventory, placements, segments):
-    from config.batch_conversation_speakers import BATCH_CONVERSATION_SCOPE
-    from config.refactor_modes import default_on
-    from utils.conversations.speaker_sync_store import SPEAKER_BATCH_STORE_ENV
-
     by_id = {s.id: s for s in segments}
     authorities = {}
     for sid, placement in placements.items():
@@ -67,7 +70,7 @@ def authorize_placements(inventory, placements, segments):
             continue
         scope = segment.speaker_id_scope or ''
         provider = getattr(segment, 'provider_speaker', None) or {}
-        if not scope or scope.startswith(BATCH_CONVERSATION_SCOPE):
+        if not scope or scope.startswith(batch_conversation_speakers.BATCH_CONVERSATION_SCOPE):
             scope = provider.get('scope') or ''
         required_store = None
         if scope.startswith('sync:'):
@@ -75,7 +78,7 @@ def authorize_placements(inventory, placements, segments):
                 continue
             required_store = 'sync'
         elif scope.startswith('final:batch:'):
-            if not default_on(SPEAKER_BATCH_STORE_ENV):
+            if not refactor_modes.default_on(speaker_sync_store.SPEAKER_BATCH_STORE_ENV):
                 continue
             required_store = provider.get('timing_store')
             if scope == 'final:batch:' or required_store not in ('sync', 'batch'):
@@ -111,23 +114,24 @@ def authorize_placements(inventory, placements, segments):
     return authorities
 
 
-def make_reader(sources, *, deadline, authorities):
-    import time
-    from utils.conversations.speaker_source_reader import SpeakerSourceReader, ReaderBudget, ReaderLimits
-    from utils.other.audio_chunks import AudioChunkReadSession, MAX_SPEAKER_BYTES
-    from utils.conversations.speaker_source_decode import decode_bounded
+def make_reader(sources, *, deadline, authorities, pending=None):
+    if pending is not None:
+        install_document_allowance(sources, authorities, pending, bounds_for=chunk_actual_bounds)
 
-    pool = AudioChunkReadSession(sources.inventory.uid, sources.inventory.conversation_id, 16000)
+    pool = audio_chunks.AudioChunkReadSession(sources.inventory.uid, sources.inventory.conversation_id, 16000)
     pool.max_pcm_bytes = 128 * 1024 * 1024
-    limits = ReaderLimits(
-        download_attempts=600, encoded_bytes=MAX_SPEAKER_BYTES, pcm_bytes=pool.max_pcm_bytes, max_clip_seconds=15.0
+    limits = speaker_source_reader.ReaderLimits(
+        download_attempts=600,
+        encoded_bytes=audio_chunks.MAX_SPEAKER_BYTES,
+        pcm_bytes=pool.max_pcm_bytes,
+        max_clip_seconds=15.0,
     )
 
-    reader = SpeakerSourceReader(
+    reader = speaker_source_reader.SpeakerSourceReader(
         inventory=sources.inventory,
-        budget=ReaderBudget(sources.inventory.budget, limits),
+        budget=speaker_source_reader.ReaderBudget(sources.inventory.budget, limits),
         fetch_encoded=sources.fetch_encoded,
-        decode=decode_bounded,
+        decode=speaker_source_decode.decode_bounded,
         reserve_pcm=pool._reserve_pcm,
         release_pcm=lambda count: pool.release_pcm(),
     )
@@ -135,13 +139,7 @@ def make_reader(sources, *, deadline, authorities):
     class Clips:
         def ready(self, segment):
             authority = authorities[segment.id]
-            selected = [
-                json.loads(key.metadata_json)
-                for key in authority.route.objects
-                if (bounds := chunk_actual_bounds(json.loads(key.metadata_json))) is not None
-                and bounds[0] < authority.window[1]
-                and authority.window[0] < bounds[1]
-            ]
+            selected = list(selected_objects(authority, bounds_for=chunk_actual_bounds))
             count = len(selected)
             encoded = sum(c['size'] for c in selected)
             decoded = sum(c['span']['samples'] * 2 for c in selected)
