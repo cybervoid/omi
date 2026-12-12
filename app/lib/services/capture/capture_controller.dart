@@ -137,6 +137,7 @@ part 'capture_uplink_policy.dart';
 part 'capture_live_recovery.dart';
 part 'capture_continuity_watch.dart';
 part 'capture_phone_discard.dart';
+part 'capture_diagnostic_observations.dart';
 part 'capture_voice_questions.dart';
 part 'capture_conversation_custody.dart';
 part 'capture_microphone.dart';
@@ -795,9 +796,7 @@ class CaptureController extends ChangeNotifier
 
   void onAppLifecycleChanged(AppLifecycleState state) {
     if (_captureControllerDisposed) return;
-    if (PhoneCaptureDiagnostics.shared.active) {
-      PhoneCaptureDiagnostics.shared.event(PhoneCaptureEvent.lifecycle, phase: state.name);
-    }
+    _observePhoneLifecycle(state);
     if (state == AppLifecycleState.resumed) {
       onAppResumed();
       return;
@@ -1290,15 +1289,7 @@ class CaptureController extends ChangeNotifier
       readEnvironment: _readCaptureEnvironment,
       onCommit: (state) {
         if (!_captureControllerDisposed) {
-          PhoneResourceObservations.instance.modeChanged(
-              this,
-              switch (state.phase) {
-                CapturePhase.pendantLive => 'pendant_live',
-                CapturePhase.pendantBatchLive => 'pendant_batch',
-                CapturePhase.phoneLive => 'phone_live',
-                CapturePhase.phoneBatchLive => 'phone_batch',
-                _ => 'idle',
-              });
+          _observeCaptureMode(state.phase);
           _syncCalendarGapTimer();
           _syncReconnectGraceTimer(state);
           _reconcileTranscriptionKeepAlive();

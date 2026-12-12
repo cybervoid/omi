@@ -347,6 +347,33 @@ void main() {
     expect(audioFiles(), hasLength(1));
   });
 
+  test('throwing stop observation cannot change phone tail custody', () async {
+    var observations = 0;
+    final sync = LocalWalSyncImpl(
+      _MockListener(),
+      freeDiskBytes: () async => 1 << 40,
+      stopDrainTelemetry: (_) {
+        observations++;
+        throw StateError('diagnostic sink unavailable');
+      },
+      persistWals: (wals) async {
+        expect(await WalFileManager.saveWals(wals), isTrue);
+      },
+    );
+    sync.start();
+    await sync.walReady;
+    sync.setDeviceInfo('phone-mic', 'Phone');
+    final captured = sync.onFrameCaptured(WalFrame(payload: [7], syncKey: FrameSyncKey([0])));
+    await sync.stop();
+
+    expect(observations, 1);
+    expect(sync.isFrameDurable(captured), isTrue);
+    final index = await WalFileManager.loadWals();
+    expect(index, hasLength(1));
+    expect(index.single.totalFrames, 1);
+    expect(audioFiles(), hasLength(1));
+  });
+
   test('finalizeCurrentSession produces a fsynced audio file AND a persisted index entry', () async {
     final sync = LocalWalSyncImpl(_MockListener());
     sync.setDeviceInfo('devkit-1', 'Omi DevKit');

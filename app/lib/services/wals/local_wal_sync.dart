@@ -112,6 +112,7 @@ part 'wal_server_cancel.dart';
 part 'conversation_wal_snapshot.dart';
 part 'pendant_playback_copy.dart';
 part 'wal_phone_first_custody.dart';
+part 'wal_diagnostic_observations.dart';
 part 'cv1_wal_repair_pass.dart';
 
 class LocalWalSyncImpl with WidgetsBindingObserver implements LocalWalSync {
@@ -260,10 +261,6 @@ class LocalWalSyncImpl with WidgetsBindingObserver implements LocalWalSync {
   int _startEpoch = 0;
   bool _stopIngressClosed = false;
   final _phoneWalDiag = PhoneWalFirstFault();
-
-  void _observePhoneWalFault(PhoneWalStage stage, [Object? error]) {
-    if (_deviceId == 'phone-mic') _phoneWalDiag.failure(stage, error: error);
-  }
 
   Future<void>? _stopDrain;
   Timer? _stopRetryTimer;
@@ -1374,23 +1371,7 @@ class LocalWalSyncImpl with WidgetsBindingObserver implements LocalWalSync {
           _retryStoppedLedger(generation, startEpoch);
         }
       }
-      // Record the initial result and eventual durability once, not every
-      // retry while the same stopped ledger is waiting for storage.
-      if (!retry || result == WalStopDrainResult.drained) {
-        try {
-          final event = WalStopDrain(
-            lateFramesIndexed: lateFramesIndexed,
-            result: result,
-          );
-          if (_stopDrainTelemetry case final emit?) {
-            emit(event);
-          } else {
-            const TypedEvents().emit(event);
-          }
-        } catch (_) {
-          /* Diagnostics never affect custody. */
-        }
-      }
+      _observeStopDrain(retry: retry, result: result, lateFramesIndexed: lateFramesIndexed);
     }
   }
 
@@ -2873,44 +2854,6 @@ class LocalWalSyncImpl with WidgetsBindingObserver implements LocalWalSync {
 
   String _durableKey(Wal wal) => '${wal.id}|${wal.filePath ?? wal.getFileName()}';
 
-  String _uploadTelemetrySource(List<Wal> wals) => ClientTelemetry.uploadSourceForBatch([
-        for (final wal in wals)
-          (
-            storage: wal.storage.name,
-            originalStorage: wal.originalStorage?.name,
-            device: wal.device,
-          ),
-      ]);
-
-  /// In the `upload` phase [kept] holds only the members an upload accepted (HTTP 200/202).
-  void _emitWalTranscriptCoverage({
-    required int generation,
-    required String phase,
-    List<Wal> covered = const [],
-    List<Wal> kept = const [],
-    String? failClosedReason,
-  }) {
-    if (!_isCurrent(generation)) return;
-    double audioSeconds(List<Wal> wals) => wals.fold(0.0, (sum, wal) => sum + walAudioSeconds(wal));
-    final fields = <String, Object?>{
-      'policy': 'retain_covered_upload_gaps',
-      'phase': phase,
-      'retained_covered_count': covered.length,
-      'retained_covered_seconds': audioSeconds(covered),
-      'kept_count': kept.length,
-      'kept_seconds': audioSeconds(kept),
-      'kept_uploaded_count': phase == 'upload' ? kept.length : 0,
-      'kept_uploaded_seconds': phase == 'upload' ? audioSeconds(kept) : 0.0,
-      if (failClosedReason != null) 'fail_closed_reason': failClosedReason,
-    };
-    final override = _coverageTelemetryOverride;
-    if (override != null) {
-      override(fields);
-      return;
-    }
-    DebugLogManager.logEvent('wal_transcript_coverage', fields);
-  }
-
   Future<bool> _deleteWal(
     Wal wal, {
     required int generation,
@@ -3589,15 +3532,7 @@ class LocalWalSyncImpl with WidgetsBindingObserver implements LocalWalSync {
                     .fold<int>(0, (n, w) => n + w.totalFrames) >=
             _maxPendantBufferedFrames;
     if (_stopIngressClosed || blockedMicrophone) {
-      if (_deviceId == 'phone-mic') {
-        _phoneWalDiag.refusal(
-          stopIngressClosed: _stopIngressClosed,
-          storageBlocked: _pendantBlockedByStorage,
-          retentionReason: _retentionRisk?.reason,
-          bufferedCount: _frames.length +
-              _wals.where((w) => w.device == _deviceId && w.data.isNotEmpty).fold<int>(0, (n, w) => n + w.totalFrames),
-        );
-      }
+      _observePhoneWalRefusal();
       _lastFrameAccepted = false;
       return frame;
     }
