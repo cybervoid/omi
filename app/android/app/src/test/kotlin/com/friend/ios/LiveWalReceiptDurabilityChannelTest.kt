@@ -3,11 +3,13 @@ package com.friend.ios
 import android.app.Application
 import android.content.Context
 import android.os.Looper
+import android.system.OsConstants
 import io.flutter.util.PathUtils
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -16,6 +18,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import java.io.File
+import java.io.FileDescriptor
+import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -96,38 +100,114 @@ class LiveWalReceiptDurabilityChannelTest {
         }
     }
 
-    @Test
-    fun `registered handler syncs a documents directory successfully`() {
-        val documents = LiveWalReceiptDurabilityChannel.documentsDirectory(context)
-        val nested = File(documents, "durability-test").apply { mkdirs() }
+    private class RecordingOperations : LiveWalReceiptDurabilityChannel.DirectoryOperations {
+        val fd = FileDescriptor()
+        val calls = mutableListOf<String>()
+        var openedPath: String? = null
+        var openedFlags: Int? = null
+        var fileMode = OsConstants.S_IFDIR
+        var failAt: String? = null
+        var failure: Throwable = IOException("injected native failure")
 
-        LiveWalReceiptDurabilityChannel.directoryFsyncForTesting = { _ -> }
+        private fun record(call: String) {
+            calls.add(call)
+            if (failAt == call) throw failure
+        }
+
+        override fun open(path: String, flags: Int): FileDescriptor {
+            openedPath = path
+            openedFlags = flags
+            record("open")
+            return fd
+        }
+
+        override fun mode(fd: FileDescriptor): Int {
+            assertSame(this.fd, fd)
+            record("fstat")
+            return fileMode
+        }
+
+        override fun fsync(fd: FileDescriptor) {
+            assertSame(this.fd, fd)
+            record("fsync")
+        }
+
+        override fun close(fd: FileDescriptor) {
+            assertSame(this.fd, fd)
+            record("close")
+        }
+    }
+
+    private fun withOperations(operations: RecordingOperations, block: () -> Unit) {
+        val previous = LiveWalReceiptDurabilityChannel.directoryOperationsForTesting
+        LiveWalReceiptDurabilityChannel.directoryOperationsForTesting = operations
         try {
+            block()
+        } finally {
+            LiveWalReceiptDurabilityChannel.directoryOperationsForTesting = previous
+        }
+    }
+
+    private fun testDirectory(): File = File(
+        LiveWalReceiptDurabilityChannel.documentsDirectory(context),
+        "native-fsync-test",
+    ).apply { mkdirs() }
+
+    @Test
+    fun `registered handler opens read only checks the opened directory syncs and closes it`() {
+        val nested = testDirectory()
+        val operations = RecordingOperations()
+        withOperations(operations) {
             val response = invokeDirectorySync(nested.path)
             assertTrue(response.success)
             assertEquals(null, response.errorCode)
-        } finally {
-            LiveWalReceiptDurabilityChannel.directoryFsyncForTesting = null
+            assertEquals(nested.canonicalPath, operations.openedPath)
+            assertEquals(OsConstants.O_RDONLY, operations.openedFlags)
+            assertEquals(listOf("open", "fstat", "fsync", "close"), operations.calls)
         }
     }
 
     @Test
-    fun `syncs a checked documents directory through the fsync seam`() {
-        val nested = File(
-            LiveWalReceiptDurabilityChannel.documentsDirectory(context),
-            "native-fsync-test",
-        ).apply { mkdirs() }
-        val marker = File(nested, "entry").apply { writeText("directory entry") }
-        val previousOverride = LiveWalReceiptDurabilityChannel.directoryFsyncForTesting
-        var syncedDirectory: File? = null
-        LiveWalReceiptDurabilityChannel.directoryFsyncForTesting = { directory -> syncedDirectory = directory }
+    fun `rejects an opened regular file without claiming a directory barrier`() {
+        // The path passes confinement, but the opened descriptor must also be a directory.
+        val nested = testDirectory()
+        val operations = RecordingOperations().apply { fileMode = OsConstants.S_IFREG }
+        withOperations(operations) {
+            val response = invokeDirectorySync(nested.path)
+            assertEquals(false, response.success)
+            assertEquals("directory_sync_failed", response.errorCode)
+            assertEquals(listOf("open", "fstat", "close"), operations.calls)
+        }
+    }
 
-        try {
-            LiveWalReceiptDurabilityChannel.syncDirectory(context, nested.path)
-            assertEquals(nested.canonicalFile, syncedDirectory)
-            assertTrue(marker.isFile)
-        } finally {
-            LiveWalReceiptDurabilityChannel.directoryFsyncForTesting = previousOverride
+    @Test
+    fun `open failure never tries to close an unacquired descriptor`() {
+        val nested = testDirectory()
+        val operations = RecordingOperations().apply { failAt = "open" }
+        withOperations(operations) {
+            assertThrows(IOException::class.java) {
+                LiveWalReceiptDurabilityChannel.syncDirectory(context, nested.path)
+            }
+            assertEquals(listOf("open"), operations.calls)
+        }
+    }
+
+    @Test
+    fun `stat sync and close failures cannot report success and always close acquired descriptors`() {
+        val nested = testDirectory()
+        for (stage in listOf("fstat", "fsync", "close")) {
+            val operations = RecordingOperations().apply { failAt = stage }
+            withOperations(operations) {
+                val response = invokeDirectorySync(nested.path)
+                assertEquals(false, response.success)
+                assertEquals("directory_sync_failed", response.errorCode)
+                val expected = if (stage == "fstat") {
+                    listOf("open", "fstat", "close")
+                } else {
+                    listOf("open", "fstat", "fsync", "close")
+                }
+                assertEquals(expected, operations.calls)
+            }
         }
     }
 
@@ -142,18 +222,16 @@ class LiveWalReceiptDurabilityChannelTest {
 
     @Test
     fun `registered handler replies when directory sync throws an Error`() {
-        val documents = LiveWalReceiptDurabilityChannel.documentsDirectory(context)
-        val nested = File(documents, "durability-error-test").apply { mkdirs() }
-        LiveWalReceiptDurabilityChannel.directoryFsyncForTesting = {
-            throw LinkageError("injected native fsync error")
+        val nested = testDirectory()
+        val operations = RecordingOperations().apply {
+            failAt = "fsync"
+            failure = LinkageError("injected native fsync error")
         }
-
-        try {
+        withOperations(operations) {
             val response = invokeDirectorySync(nested.path)
             assertEquals("directory_sync_failed", response.errorCode)
             assertEquals(false, response.success)
-        } finally {
-            LiveWalReceiptDurabilityChannel.directoryFsyncForTesting = null
+            assertEquals(listOf("open", "fstat", "fsync", "close"), operations.calls)
         }
     }
 }

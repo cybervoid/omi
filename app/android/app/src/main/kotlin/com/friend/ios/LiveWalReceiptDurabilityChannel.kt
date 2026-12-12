@@ -6,6 +6,8 @@ import android.os.Looper
 import android.system.Os
 import android.system.OsConstants
 import java.io.File
+import java.io.FileDescriptor
+import java.io.IOException
 import java.util.concurrent.Executors
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
@@ -13,13 +15,25 @@ import io.flutter.plugin.common.MethodChannel
 
 /** Directory fsync bridge shared by UI and headless Flutter engines. */
 object LiveWalReceiptDurabilityChannel {
-    // Android's OsConstants omits this Linux ABI flag on some SDK stubs.
-    private const val O_DIRECTORY = 0x10000
     private val ioExecutor = Executors.newSingleThreadExecutor { task ->
         Thread(task, "omi-live-wal-durability").apply { isDaemon = true }
     }
     private val mainHandler = Handler(Looper.getMainLooper())
-    internal var directoryFsyncForTesting: ((File) -> Unit)? = null
+    internal interface DirectoryOperations {
+        fun open(path: String, flags: Int): FileDescriptor
+        fun mode(fd: FileDescriptor): Int
+        fun fsync(fd: FileDescriptor)
+        fun close(fd: FileDescriptor)
+    }
+
+    private object AndroidDirectoryOperations : DirectoryOperations {
+        override fun open(path: String, flags: Int): FileDescriptor = Os.open(path, flags, 0)
+        override fun mode(fd: FileDescriptor): Int = Os.fstat(fd).st_mode
+        override fun fsync(fd: FileDescriptor) = Os.fsync(fd)
+        override fun close(fd: FileDescriptor) = Os.close(fd)
+    }
+
+    internal var directoryOperationsForTesting: DirectoryOperations? = null
 
     internal fun documentsDirectory(context: Context): File =
         context.getDir("flutter", Context.MODE_PRIVATE).canonicalFile
@@ -37,16 +51,16 @@ object LiveWalReceiptDurabilityChannel {
 
     internal fun syncDirectory(context: Context, rawPath: String) {
         val directory = checkedDirectory(context, rawPath)
-        val override = directoryFsyncForTesting
-        if (override != null) {
-            override(directory)
-            return
-        }
-        val fd = Os.open(directory.path, OsConstants.O_RDONLY or O_DIRECTORY, 0)
+        val operations = directoryOperationsForTesting ?: AndroidDirectoryOperations
+        // O_DIRECTORY is ABI-specific and absent from the public Android API.
+        val fd = operations.open(directory.path, OsConstants.O_RDONLY)
         try {
-            Os.fsync(fd)
+            if (!OsConstants.S_ISDIR(operations.mode(fd))) {
+                throw IOException("opened path is not a directory")
+            }
+            operations.fsync(fd)
         } finally {
-            Os.close(fd)
+            operations.close(fd)
         }
     }
 
