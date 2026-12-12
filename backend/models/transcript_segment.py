@@ -1,3 +1,5 @@
+"""Transcript identity, storage evidence and legacy/default text combination."""
+
 from dataclasses import dataclass
 from datetime import timedelta
 from enum import Enum
@@ -9,6 +11,7 @@ from pydantic import BaseModel, Field, PrivateAttr, model_serializer
 from pydantic.json_schema import SkipJsonSchema
 
 from models.capture_window_proof import CaptureWindowProof
+from models.live_segment_ownership import _sync_source_window, can_join_live_audio, has_audio_evidence
 from models.other import Person
 from models.speaker_label_provenance import project_source
 from utils.model_text import format_elapsed
@@ -41,24 +44,6 @@ GROUPING_INTERNAL_FIELDS = (
 def strip_grouping_internal_fields(segment: Dict[str, Any]) -> None:
     for field in GROUPING_INTERNAL_FIELDS:
         segment.pop(field, None)
-
-
-def _sync_source_window(source: Any) -> Optional[Tuple[float, float]]:
-    """Absolute ``(start, end)`` of a stored sync provenance marker, or None."""
-    if not isinstance(source, dict) or source.get('type') != 'sync':
-        return None
-    start, end = source.get('start'), source.get('end')
-    if (
-        isinstance(start, bool)
-        or isinstance(end, bool)
-        or not isinstance(start, (int, float))
-        or not isinstance(end, (int, float))
-        or not math.isfinite(start)
-        or not math.isfinite(end)
-        or start >= end
-    ):
-        return None
-    return float(start), float(end)
 
 
 def legacy_conversation_segment_id(conversation_id: str, index: int) -> str:
@@ -394,6 +379,7 @@ class TranscriptSegment(BaseModel):
         *,
         protected_segment_ids: Optional[set[str]] = None,
         speaker_bound_ids: Optional[set[int]] = None,
+        preserve_audio_ownership: bool = False,
     ) -> CombineSegmentsResult:
         if not new_segments or len(new_segments) == 0:
             return CombineSegmentsResult(segments, [], [], {})
@@ -567,11 +553,14 @@ class TranscriptSegment(BaseModel):
                 return a, b
             if b.audio_capture_run != a.audio_capture_run:
                 return a, b
+            if preserve_audio_ownership and not can_join_live_audio(a, b):
+                return a, b
             if speaker_bound_ids and a.speaker_id in speaker_bound_ids:
                 return _append_decided_speaker(a, b)
 
             if (
-                a.speaker != b.speaker
+                not (preserve_audio_ownership and (has_audio_evidence(a) or has_audio_evidence(b)))
+                and a.speaker != b.speaker
                 and not (a.is_user and b.is_user)
                 and a.text
                 and b.text

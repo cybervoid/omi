@@ -63,24 +63,29 @@ def test_eviction_is_distinguished_from_out_of_range():
 
 
 @pytest.mark.parametrize('window,reason', [(None, 'merge_unknown_side'), ((103, 104), 'merge_gap')])
-def test_merge_reason_and_inherited_amplification(window, reason):
+def test_preserved_fragments_do_not_amplify_missing_reason(window, reason):
     a = speech('a', 'hello', audio_capture_start=100, audio_capture_end=101)
     b = speech('b', 'world', start=1, end=2)
     if window:
         b.update(audio_capture_start=window[0], audio_capture_end=window[1])
     first = merge_live_segments([a], [b], {})
-    assert first.capture_reasons['a'] == reason
-    assert first.created_ids == set()  # absorbed b was never a stored segment
+    assert first.capture_reasons == {'a': 'missing_window', 'b': 'missing_window'}
+    assert first.created_ids == {'b'}
+    assert first.removed_ids == []
+    assert [(s['id'], s['text']) for s in first.segments] == [('a', 'hello'), ('b', 'world')]
     second = merge_live_segments(first.segments, [speech('c', 'again', start=2, end=3)], {})
-    assert second.capture_reasons['a'] == 'inherited_unknown'
+    assert 'a' not in second.capture_reasons  # unchanged history is not a new version
+    assert second.segments[0] == first.segments[0]
     assert '_audio_capture_reason' not in str(second.segments)
 
 
-def test_partial_redistribution_reason_is_returned_for_both_survivors():
+def test_cross_speaker_retention_keeps_known_reasons():
     a = speech('a', 'A long unfinished phrase', audio_capture_start=100, audio_capture_end=101)
     b = speech('b', 'yes. Another sentence.', speaker=1, start=1, end=2, audio_capture_start=101, audio_capture_end=102)
     result = merge_live_segments([a], [b], {})
-    assert result.capture_reasons == {'a': 'partial_redistribution', 'b': 'partial_redistribution'}
+    assert result.capture_reasons == {'a': 'missing_window', 'b': 'missing_window'}
+    assert result.removed_ids == []
+    assert [(s['id'], s['text']) for s in result.segments] == [('a', a['text']), ('b', b['text'])]
     assert result.created_ids == {'b'}
 
 

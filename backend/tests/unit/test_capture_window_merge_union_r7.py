@@ -1,6 +1,7 @@
 """Flag metamorphism through provider adapters, receiver, ticks and StrictFirestore."""
 
 import copy
+from collections import Counter
 import random
 from types import SimpleNamespace
 
@@ -100,7 +101,7 @@ async def adapter(monkeypatch, provider, callback):
 @pytest.mark.parametrize('provider', PROVIDERS)
 @pytest.mark.parametrize('known_first', [False, True])
 @pytest.mark.parametrize('left,right', TITLES + [('Lost sentence.', 'Next sentence.')])
-async def test_mixed_windows_always_use_exact_legacy_rows(monkeypatch, provider, known_first, left, right):
+async def test_mixed_windows_always_retain_audio_owners(monkeypatch, provider, known_first, left, right):
     snapshots = []
     for enabled in (False, True):
         receiver, callback, epoch, sender, processor, store = harness(monkeypatch, enabled, provider)
@@ -114,8 +115,9 @@ async def test_mixed_windows_always_use_exact_legacy_rows(monkeypatch, provider,
         callback([raw('b', right, 2, 3.5)])
         snapshots.append(await tick(receiver, processor, store))
     assert snapshots[0] == snapshots[1]
-    assert [row['text'] for row in snapshots[1]] == [left + ' ' + right]
-    assert known(snapshots[1]) == 0
+    assert [row['text'] for row in snapshots[1]] == [left, right]
+    assert [row['id'] for row in snapshots[1]] == ['a', 'b']
+    assert known(snapshots[1]) == 1
 
 
 @pytest.mark.parametrize('provider', PROVIDERS)
@@ -123,12 +125,23 @@ async def test_mixed_windows_always_use_exact_legacy_rows(monkeypatch, provider,
 async def test_random_provider_stream_changes_only_proven_windows(monkeypatch, provider, seed):
     histories = []
     proofs = []
+    atoms = []
     for enabled in (False, True):
         rng = random.Random(seed)
         receiver, callback, epoch, sender, processor, store = harness(monkeypatch, enabled, provider)
         receiver.speaker_provider_epoch._connection_scope = 'epoch-0'
         deliver = await adapter(monkeypatch, provider, callback)
         history, witnesses, witness_history = [], [], []
+        received, atom_history = [], []
+        original_update = processor._update_live_conversation
+
+        async def observe_translated(conversation, segments, *args, **kwargs):
+            # Translation/allocator projection happens in process_loop, not in
+            # receiver.collected. Observe real planner inputs without changing them.
+            received.extend(copy.deepcopy(segment.model_dump()) for segment in segments)
+            return await original_update(conversation, segments, *args, **kwargs)
+
+        processor._update_live_conversation = observe_translated
 
         async def commit(segment, preview=True):
             batch = segment if isinstance(segment, list) else [segment]
@@ -143,6 +156,7 @@ async def test_random_provider_stream_changes_only_proven_windows(monkeypatch, p
                     witnesses.append(incoming['_capture_merge_proof'])
             history.append(copy.deepcopy(await tick(receiver, processor, store)))
             witness_history.append(list(witnesses))
+            atom_history.append(copy.deepcopy(received))
 
         # Force every reviewer title, in both unknown directions, across seeds.
         left, right = TITLES[seed % len(TITLES)]
@@ -225,21 +239,52 @@ async def test_random_provider_stream_changes_only_proven_windows(monkeypatch, p
             await commit(batch, preview=bool(rng.getrandbits(1)))
         histories.append(history)
         proofs.append(witness_history)
+        atoms.append(atom_history)
 
     off, on = histories
     assert len(off) == len(on) == 20
-    changed = 0
-    for off_rows, on_rows, witnesses in zip(off, on, proofs[1]):
-        assert without_windows(off_rows) == without_windows(on_rows), (provider, seed)
-        for old, new in zip(off_rows, on_rows):
-            old_window = (old.get('audio_capture_start'), old.get('audio_capture_end'))
-            new_window = (new.get('audio_capture_start'), new.get('audio_capture_end'))
-            if old_window == new_window:
-                continue
-            changed += 1
-            assert old_window == (None, None)
-            assert new_window[0] < new_window[1]
-            # A single actual receiver snapshot must cover the entire retained
-            # union. Never infer coverage by stitching disconnected witnesses.
-            assert any(p.accepted_run[0] <= new_window[0] < new_window[1] <= p.accepted_run[1] for p in witnesses)
-    assert changed > 0  # The property cannot pass with recovery accidentally disabled.
+
+    def normal(text):
+        return text.strip().replace('  ', ' ').replace(' ,', ',').replace(' .', '.').replace(' ?', '?')
+
+    # A proof-enabled join changes spans and therefore sorted placement among
+    # late arrivals. Comparing row order/IDs to the off path is not a valid
+    # ownership oracle. Compare each path to its own original received atoms.
+    for history, inputs, evidence, enabled in zip(histories, atoms, proofs, (False, True)):
+        for rows, received, witnesses in zip(history, inputs, evidence):
+            known_atoms = [
+                a
+                for a in received
+                if a.get('audio_capture_start') is not None and a.get('audio_capture_end') is not None
+            ]
+            assert Counter(
+                w for row in rows if 'audio_capture_start' in row for w in normal(row['text']).split()
+            ) == Counter(w for atom in known_atoms for w in normal(atom['text']).split()), (provider, seed)
+            for atom in known_atoms:
+                lo, hi = atom['audio_capture_start'], atom['audio_capture_end']
+                owners = [
+                    row
+                    for row in rows
+                    if row.get('audio_capture_start', float('inf'))
+                    <= lo
+                    < hi
+                    <= row.get('audio_capture_end', float('-inf'))
+                    and normal(atom['text']) in row['text']
+                ]
+                assert owners, (provider, seed, atom)
+                assert any(
+                    row.get('stt_provider') == atom.get('stt_provider')
+                    and row.get('speaker_id_scope') == atom.get('speaker_id_scope')
+                    for row in owners
+                )
+            for row in rows:
+                if 'audio_capture_start' not in row:
+                    continue
+                original = next(a for a in known_atoms if a['id'] == row['id'])
+                window = (row['audio_capture_start'], row['audio_capture_end'])
+                if row['text'] == normal(original['text']):
+                    assert window == (original['audio_capture_start'], original['audio_capture_end'])
+                elif enabled:
+                    assert any(p.accepted_run[0] <= window[0] < window[1] <= p.accepted_run[1] for p in witnesses)
+                # Public projections cannot persist the transient union proof.
+                assert '_capture_merge_proof' not in row

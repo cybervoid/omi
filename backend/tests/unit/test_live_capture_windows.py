@@ -12,6 +12,7 @@ from models.transcript_segment import TranscriptSegment, transcript_segment_for_
 from routers.listen import transcripts
 from tests.unit.test_manual_speaker_assignments import read, world
 from utils.manual_speaker_assignments import merge_live_segments
+from utils.conversations.audio_placement import capture_window
 from utils.metrics import OMI_LIVE_AUDIO_CAPTURE_WINDOWS_TOTAL
 
 BASELINE_DUMP = {
@@ -169,8 +170,8 @@ def _merged_window(persisted, fresh):
 
 def test_same_speaker_contiguous_windows_union():
     merged, result = _merged_window(
-        [speech('a', 'hello', start=0, end=1, audio_capture_start=100.0, audio_capture_end=102.0)],
-        [speech('b', 'world', start=1, end=2, audio_capture_start=102.0, audio_capture_end=104.0)],
+        [speech('a', 'hello', start=0, end=2, audio_capture_start=100.0, audio_capture_end=102.0)],
+        [speech('b', 'world', start=2, end=4, audio_capture_start=102.0, audio_capture_end=104.0)],
     )
     assert merged['text'] == 'hello world'
     assert (merged['audio_capture_start'], merged['audio_capture_end']) == (100.0, 104.0)
@@ -179,27 +180,23 @@ def test_same_speaker_contiguous_windows_union():
 
 def test_same_speaker_overlapping_windows_union():
     merged, _ = _merged_window(
-        [speech('a', 'hello', start=0, end=1, audio_capture_start=100.0, audio_capture_end=103.0)],
-        [speech('b', 'world', start=1, end=2, audio_capture_start=102.0, audio_capture_end=105.0)],
+        [speech('a', 'hello', start=0, end=3, audio_capture_start=100.0, audio_capture_end=103.0)],
+        [speech('b', 'world', start=2, end=5, audio_capture_start=102.0, audio_capture_end=105.0)],
     )
     assert merged['text'] == 'hello world'
     assert (merged['audio_capture_start'], merged['audio_capture_end']) == (100.0, 105.0)
 
 
-def test_same_speaker_capture_gap_clears_window_but_keeps_text_merge():
-    merged, result = _merged_window(
+def test_live_capture_gap_retains_separate_fragments():
+    merged, result = _retained_window(
         [speech('a', 'hello', start=0, end=1, audio_capture_start=100.0, audio_capture_end=102.0)],
         [speech('b', 'world', start=1, end=2, audio_capture_start=103.0, audio_capture_end=104.0)],
     )
-    assert merged['text'] == 'hello world'
-    assert (merged['start'], merged['end']) == (0, 2)
-    assert 'audio_capture_start' not in merged and 'audio_capture_end' not in merged
-    assert result.removed_ids == ['b']
 
 
 @pytest.mark.parametrize('a_window', [(None, None), (100.0, None)])
-def test_unknown_window_on_either_side_stays_absent(a_window):
-    merged, _ = _merged_window(
+def test_live_unknown_retains_known_neighbor(a_window):
+    merged, _ = _retained_window(
         [
             speech(
                 'a',
@@ -212,13 +209,11 @@ def test_unknown_window_on_either_side_stays_absent(a_window):
         ],
         [speech('b', 'world', start=1, end=2, audio_capture_start=102.0, audio_capture_end=104.0)],
     )
-    assert merged['text'] == 'hello world'
-    assert 'audio_capture_start' not in merged
 
 
 @pytest.mark.parametrize('window', [(102.0, 100.0), (100.0, 100.0), (math.nan, 102.0), (100.0, math.inf)])
-def test_invalid_or_nonfinite_windows_clear(window):
-    merged, _ = _merged_window(
+def test_live_invalid_window_isolates_valid_neighbor(window):
+    merged, _ = _retained_window(
         [
             speech(
                 'a',
@@ -231,8 +226,6 @@ def test_invalid_or_nonfinite_windows_clear(window):
         ],
         [speech('b', 'world', start=1, end=2, audio_capture_start=100.0, audio_capture_end=102.0)],
     )
-    assert merged['text'] == 'hello world'
-    assert 'audio_capture_start' not in merged
 
 
 def test_speaker_bound_append_unions_contiguous_windows():
@@ -247,8 +240,8 @@ def test_speaker_bound_append_unions_contiguous_windows():
     assert (merged['audio_capture_start'], merged['audio_capture_end']) == (100.0, 100.4)
 
 
-def test_cross_speaker_full_absorption_unions_contiguous_windows():
-    merged, result = _merged_window(
+def test_live_cross_speaker_contiguous_retains_owners():
+    merged, result = _retained_window(
         [
             speech(
                 'a',
@@ -272,13 +265,10 @@ def test_cross_speaker_full_absorption_unions_contiguous_windows():
             )
         ],
     )
-    assert merged['text'] == 'A long unfinished phrase yes'
-    assert result.removed_ids == ['b']
-    assert (merged['audio_capture_start'], merged['audio_capture_end']) == (100.0, 102.0)
 
 
-def test_cross_speaker_full_absorption_with_gap_clears():
-    merged, _ = _merged_window(
+def test_live_cross_speaker_gap_retains_owners():
+    merged, _ = _retained_window(
         [
             speech(
                 'a',
@@ -302,12 +292,10 @@ def test_cross_speaker_full_absorption_with_gap_clears():
             )
         ],
     )
-    assert merged['text'] == 'A long unfinished phrase yes'
-    assert 'audio_capture_start' not in merged
 
 
-def test_cross_speaker_partial_sentence_transfer_clears_both_windows():
-    result = merge_live_segments(
+def test_live_backward_partial_retains_owners():
+    result = _retained_merge(
         [
             speech(
                 'a',
@@ -332,16 +320,10 @@ def test_cross_speaker_partial_sentence_transfer_clears_both_windows():
         ],
         {},
     )
-    assert [(s['id'], s['text']) for s in result.segments] == [
-        ('a', 'A long unfinished phrase yes.'),
-        ('b', 'Another sentence.'),
-    ]
-    for seg in result.segments:
-        assert 'audio_capture_start' not in seg and 'audio_capture_end' not in seg
 
 
-def test_cross_speaker_forward_prefix_transfer_clears_both_windows():
-    result = merge_live_segments(
+def test_live_forward_prefix_retains_owners():
+    result = _retained_merge(
         [
             speech(
                 'a',
@@ -366,16 +348,10 @@ def test_cross_speaker_forward_prefix_transfer_clears_both_windows():
         ],
         {},
     )
-    assert [(s['id'], s['text']) for s in result.segments] == [
-        ('a', 'Done.'),
-        ('b', 'hi a much longer continuation.'),
-    ]
-    for seg in result.segments:
-        assert 'audio_capture_start' not in seg and 'audio_capture_end' not in seg
 
 
-def test_full_absorption_of_previous_tail_into_incoming_unions():
-    result = merge_live_segments(
+def test_live_previous_tail_retains_owner():
+    result = _retained_merge(
         [
             speech(
                 'a',
@@ -400,10 +376,6 @@ def test_full_absorption_of_previous_tail_into_incoming_unions():
         ],
         {},
     )
-    (merged,) = result.segments
-    assert merged['id'] == 'b'
-    assert result.removed_ids == ['a']
-    assert (merged['audio_capture_start'], merged['audio_capture_end']) == (100.0, 102.0)
 
 
 def test_v2_run_mismatch_still_blocks_merging_windows():
@@ -515,7 +487,7 @@ async def test_metric_counts_only_committed_versions_after_retry(world):
     assert _counter('persisted', 'known_window') == before + 1
 
 
-async def test_metric_reports_merge_unavailable_after_gap_clear(world):
+async def test_metric_gap_retention_counts_known_versions_without_loss(world):
     store, path, _ = world
     store.rows[path]['transcript_segments'] = [
         speech('a', 'hello', start=0, end=1, audio_capture_start=100.0, audio_capture_end=102.0)
@@ -531,11 +503,19 @@ async def test_metric_reports_merge_unavailable_after_gap_clear(world):
     )
     fresh = segment('b', 'world', start=1, end=2, audio_capture_start=103.0, audio_capture_end=104.0)
     before = _counter('unavailable', 'merge_unavailable')
+    known = _counter('persisted', 'known_window')
     result = await processor._update_live_conversation(current, [fresh], [], datetime.now(timezone.utc), None)
     assert result is not None
     stored = read(world)['transcript_segments']
-    assert stored[0]['text'] == 'hello world' and 'audio_capture_start' not in stored[0]
-    assert _counter('unavailable', 'merge_unavailable') == before + 1
+    assert [
+        (s['id'], s['text'], s['start'], s['end'], s['audio_capture_start'], s['audio_capture_end']) for s in stored
+    ] == [('a', 'hello', 0, 1, 100, 102), ('b', 'world', 1, 2, 103, 104)]
+    assert _counter('unavailable', 'merge_unavailable') == before
+    assert _counter('persisted', 'known_window') == known + 2
+    await processor._update_live_conversation(current, [fresh], [], datetime.now(timezone.utc), None)
+    assert read(world)['transcript_segments'] == stored
+    assert _counter('unavailable', 'merge_unavailable') == before
+    assert _counter('persisted', 'known_window') == known + 2
 
 
 async def test_metric_reports_missing_window_and_skips_identity_only_history(world):
@@ -561,3 +541,250 @@ async def test_metric_reports_missing_window_and_skips_identity_only_history(wor
     _, updated, _ = result
     assert len(updated) == 4
     assert _counter('unavailable', 'missing_window') == before_missing + 2
+
+
+def _retained_merge(persisted, fresh, receipt):
+    before = deepcopy(persisted + fresh)
+    result = merge_live_segments(persisted, fresh, receipt)
+    assert result.removed_ids == [] and result.absorbed_into == {}
+    expected = [TranscriptSegment(**row).model_dump() for row in before]
+    # JSON comparison is explicitly NaN-aware (Python's float nan != nan).
+    assert json.dumps(result.segments, sort_keys=True) == json.dumps(expected, sort_keys=True)
+    assert json.dumps(persisted + fresh, sort_keys=True) == json.dumps(before, sort_keys=True)
+    for row, original in zip(result.segments, before):
+        assert capture_window({}, row['start'], row['end'], segments=[row]) == capture_window(
+            {}, original['start'], original['end'], segments=[original]
+        )
+        public = transcript_segment_for_client(row)
+        assert 'audio_capture_start' not in public and 'audio_capture_end' not in public
+    return result
+
+
+def _retained_window(persisted, fresh):
+    result = _retained_merge(persisted, fresh, {})
+    return result.segments[-1], result
+
+
+def _legacy_merge(persisted, fresh, receipt):
+    assert receipt == {}
+    result = TranscriptSegment.combine_segments(
+        [TranscriptSegment(**row) for row in persisted], [TranscriptSegment(**row) for row in fresh]
+    )
+    return SimpleNamespace(
+        segments=[row.model_dump() for row in result.segments],
+        removed_ids=result.removed_ids,
+        absorbed_into=result.absorbed_into,
+    )
+
+
+def _legacy_merged_window(persisted, fresh):
+    result = _legacy_merge(persisted, fresh, {})
+    return result.segments[-1], result
+
+
+def test_default_same_speaker_capture_gap_clears_window_but_keeps_text_merge():
+    merged, result = _legacy_merged_window(
+        [speech('a', 'hello', start=0, end=1, audio_capture_start=100.0, audio_capture_end=102.0)],
+        [speech('b', 'world', start=1, end=2, audio_capture_start=103.0, audio_capture_end=104.0)],
+    )
+    assert merged['text'] == 'hello world'
+    assert (merged['start'], merged['end']) == (0, 2)
+    assert 'audio_capture_start' not in merged and 'audio_capture_end' not in merged
+    assert result.removed_ids == ['b']
+
+
+@pytest.mark.parametrize('a_window', [(None, None), (100.0, None)])
+def test_default_unknown_window_on_either_side_stays_absent(a_window):
+    merged, _ = _legacy_merged_window(
+        [
+            speech(
+                'a',
+                'hello',
+                start=0,
+                end=1,
+                audio_capture_start=a_window[0],
+                audio_capture_end=a_window[1],
+            )
+        ],
+        [speech('b', 'world', start=1, end=2, audio_capture_start=102.0, audio_capture_end=104.0)],
+    )
+    assert merged['text'] == 'hello world'
+    assert 'audio_capture_start' not in merged
+
+
+@pytest.mark.parametrize('window', [(102.0, 100.0), (100.0, 100.0), (math.nan, 102.0), (100.0, math.inf)])
+def test_default_invalid_or_nonfinite_windows_clear(window):
+    merged, _ = _legacy_merged_window(
+        [
+            speech(
+                'a',
+                'hello',
+                start=0,
+                end=1,
+                audio_capture_start=window[0],
+                audio_capture_end=window[1],
+            )
+        ],
+        [speech('b', 'world', start=1, end=2, audio_capture_start=100.0, audio_capture_end=102.0)],
+    )
+    assert merged['text'] == 'hello world'
+    assert 'audio_capture_start' not in merged
+
+
+def test_default_cross_speaker_full_absorption_unions_contiguous_windows():
+    merged, result = _legacy_merged_window(
+        [
+            speech(
+                'a',
+                'A long unfinished phrase',
+                speaker=0,
+                start=0,
+                end=1,
+                audio_capture_start=100.0,
+                audio_capture_end=101.0,
+            )
+        ],
+        [
+            speech(
+                'b',
+                'yes',
+                speaker=1,
+                start=1,
+                end=2,
+                audio_capture_start=101.0,
+                audio_capture_end=102.0,
+            )
+        ],
+    )
+    assert merged['text'] == 'A long unfinished phrase yes'
+    assert result.removed_ids == ['b']
+    assert (merged['audio_capture_start'], merged['audio_capture_end']) == (100.0, 102.0)
+
+
+def test_default_cross_speaker_full_absorption_with_gap_clears():
+    merged, _ = _legacy_merged_window(
+        [
+            speech(
+                'a',
+                'A long unfinished phrase',
+                speaker=0,
+                start=0,
+                end=1,
+                audio_capture_start=100.0,
+                audio_capture_end=101.0,
+            )
+        ],
+        [
+            speech(
+                'b',
+                'yes',
+                speaker=1,
+                start=1,
+                end=2,
+                audio_capture_start=105.0,
+                audio_capture_end=106.0,
+            )
+        ],
+    )
+    assert merged['text'] == 'A long unfinished phrase yes'
+    assert 'audio_capture_start' not in merged
+
+
+def test_default_cross_speaker_partial_sentence_transfer_clears_both_windows():
+    result = _legacy_merge(
+        [
+            speech(
+                'a',
+                'A long unfinished phrase',
+                speaker=0,
+                start=0,
+                end=1,
+                audio_capture_start=100.0,
+                audio_capture_end=101.0,
+            )
+        ],
+        [
+            speech(
+                'b',
+                'yes. Another sentence.',
+                speaker=1,
+                start=1,
+                end=2,
+                audio_capture_start=101.0,
+                audio_capture_end=102.0,
+            )
+        ],
+        {},
+    )
+    assert [(s['id'], s['text']) for s in result.segments] == [
+        ('a', 'A long unfinished phrase yes.'),
+        ('b', 'Another sentence.'),
+    ]
+    for seg in result.segments:
+        assert 'audio_capture_start' not in seg and 'audio_capture_end' not in seg
+
+
+def test_default_cross_speaker_forward_prefix_transfer_clears_both_windows():
+    result = _legacy_merge(
+        [
+            speech(
+                'a',
+                'Done. hi',
+                speaker=0,
+                start=0,
+                end=1,
+                audio_capture_start=100.0,
+                audio_capture_end=101.0,
+            )
+        ],
+        [
+            speech(
+                'b',
+                'a much longer continuation.',
+                speaker=1,
+                start=1,
+                end=2,
+                audio_capture_start=101.0,
+                audio_capture_end=102.0,
+            )
+        ],
+        {},
+    )
+    assert [(s['id'], s['text']) for s in result.segments] == [
+        ('a', 'Done.'),
+        ('b', 'hi a much longer continuation.'),
+    ]
+    for seg in result.segments:
+        assert 'audio_capture_start' not in seg and 'audio_capture_end' not in seg
+
+
+def test_default_full_absorption_of_previous_tail_into_incoming_unions():
+    result = _legacy_merge(
+        [
+            speech(
+                'a',
+                'hi',
+                speaker=0,
+                start=0,
+                end=1,
+                audio_capture_start=100.0,
+                audio_capture_end=101.0,
+            )
+        ],
+        [
+            speech(
+                'b',
+                'a much longer continuation.',
+                speaker=1,
+                start=1,
+                end=2,
+                audio_capture_start=101.0,
+                audio_capture_end=102.0,
+            )
+        ],
+        {},
+    )
+    (merged,) = result.segments
+    assert merged['id'] == 'b'
+    assert result.removed_ids == ['a']
+    assert (merged['audio_capture_start'], merged['audio_capture_end']) == (100.0, 102.0)

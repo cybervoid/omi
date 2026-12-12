@@ -29,6 +29,7 @@ from fractions import Fraction
 from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
 from config.batch_conversation_speakers import BATCH_CONVERSATION_SCOPE
+from config.capture_clock import CAPTURE_CLOCK_TOLERANCE_SECONDS
 from database.audio_timeline import COVERAGE_TOLERANCE_SECONDS, chunk_span_bounds
 from utils.audio_timeline import is_audio_timeline_v2
 from utils.text_utils import compute_text_containment
@@ -92,9 +93,6 @@ def provisional_window(conversation: Mapping[str, Any], start: float, end: float
     if not (math.isfinite(abs_start) and math.isfinite(abs_end)) or abs_end <= abs_start:
         return None
     return (abs_start, abs_end)
-
-
-CAPTURE_CLOCK_TOLERANCE_SECONDS = 1.0
 
 
 def capture_window(

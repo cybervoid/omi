@@ -81,9 +81,9 @@ async def test_received_silence_unions_words_without_new_rows(monkeypatch, provi
     accept(receiver, sender, 1, 1)
     callback([a, b] if one_batch else [b])
     rows = await tick(receiver, processor, store)
-    assert [s['text'] for s in rows] == ['Hello world.']
-    assert [s['id'] for s in rows] == ['a']
-    assert known(rows) == int(enabled)
+    assert [s['text'] for s in rows] == (['Hello world.'] if enabled else ['Hello', 'world.'])
+    assert [s['id'] for s in rows] == (['a'] if enabled else ['a', 'b'])
+    assert known(rows) == (1 if enabled else 2)
     if enabled:
         assert (rows[0]['audio_capture_start'], rows[0]['audio_capture_end']) == (T0 + 0.1, T0 + 1.6)
         assert len(processor._capture_merge_tails['c']) == 1
@@ -119,12 +119,15 @@ async def test_positive_gap_requires_complete_same_epoch_send_proof(monkeypatch,
     accept(receiver, sender, 2 if loss in ('failed', 'missing') else 1, 1, wall_end=7 if loss == 'wall' else None)
     callback([raw('b', 'world.', 0.2 if loss == 'reconnect' else 1.2, 0.6 if loss == 'reconnect' else 1.6)])
     rows = await tick(receiver, processor, store)
-    assert known(rows) == (2 if loss == 'reconnect' else 0)
-    assert len(rows) == (2 if loss == 'reconnect' else 1)
+    assert len(rows) == 2
+    assert [s['id'] for s in rows] == ['a', 'b']
+    assert [s['text'] for s in rows] == ['Hello', 'world.']
+    assert known(rows) == 2
+    assert rows[0]['audio_capture_end'] == T0 + 0.4
 
 
 @pytest.mark.parametrize('enabled', [False, True])
-async def test_unknown_absorption_keeps_legacy_rows(monkeypatch, enabled):
+async def test_unknown_fragment_does_not_erase_known_words(monkeypatch, enabled):
     receiver, callback, epoch, sender, processor, store = harness(monkeypatch, enabled)
     accept(receiver, sender, 0, 5)
     callback([raw('unknown', 'Lost', 0, 0)])
@@ -132,9 +135,10 @@ async def test_unknown_absorption_keeps_legacy_rows(monkeypatch, enabled):
     for i, text in enumerate(['old', 'sentence.', 'Now', 'we', 'have', 'audio.']):
         callback([raw(str(i), text, 0.2 + i * 0.5, 0.5 + i * 0.5)])
         rows = await tick(receiver, processor, store)
-    # Unknown contributors retain exact legacy absorption across punctuation.
-    assert [s['text'] for s in rows] == ['Lost old sentence. Now we have audio.']
-    assert known(rows) == 0
+    assert rows[0]['id'] == 'unknown' and rows[0]['text'] == 'Lost'
+    assert 'audio_capture_start' not in rows[0]
+    assert ' '.join(s['text'] for s in rows) == 'Lost old sentence. Now we have audio.'
+    assert known(rows) == (1 if enabled else 6)
 
 
 @pytest.mark.parametrize('ender', ['.', '!', '?', '。', '！', '？', '؟', '۔', '।', '॥'])
@@ -145,8 +149,9 @@ async def test_unknown_sentence_boundary_locales(monkeypatch, ender):
     accept(receiver, sender, 0, 4)
     callback([raw('b', 'Next sentence' + ender, 2, 3.5)])
     rows = await tick(receiver, processor, store)
-    assert [s['text'] for s in rows] == ['Lost sentence' + ender + ' Next sentence' + ender]
-    assert known(rows) == 0
+    assert [s['text'] for s in rows] == ['Lost sentence' + ender, 'Next sentence' + ender]
+    assert [s['id'] for s in rows] == ['unknown', 'b']
+    assert known(rows) == 1
 
 
 @pytest.mark.parametrize('enabled', [False, True])
@@ -155,8 +160,9 @@ async def test_partial_speaker_sentence_repair_still_abstains(monkeypatch, enabl
     accept(receiver, sender, 0, 4)
     callback([raw('a', 'A long unfinished phrase', 0.1, 1), raw('b', 'yes. Another sentence.', 1.2, 2, 'SPEAKER_01')])
     rows = await tick(receiver, processor, store)
-    assert [s['text'] for s in rows] == ['A long unfinished phrase yes.', 'Another sentence.']
-    assert known(rows) == 0
+    assert [s['text'] for s in rows] == ['A long unfinished phrase', 'yes. Another sentence.']
+    assert [s['id'] for s in rows] == ['a', 'b']
+    assert known(rows) == 2
 
 
 async def test_attribution_of_recovered_union_is_known_window(monkeypatch):
@@ -248,12 +254,10 @@ async def test_simulated_word_stream_coverage_and_rows(monkeypatch, provider):
             durations=[s['end'] - s['start'] for s in rows],
         )
     assert report['on']['words'] == report['off']['words'] == 72
-    assert report['on']['known_window'] > report['off']['known_window']
-    assert report['on']['rows'] == report['off']['rows']
-    assert report['on']['texts'] == report['off']['texts']
-    assert report['on']['durations'] == report['off']['durations']
-    assert all(len(t.split()) >= 6 for t in report['on']['texts'])
-    assert all(d >= 1 for d in report['on']['durations'])
+    assert report['on']['known_words'] == report['off']['known_words'] == 71
+    assert report['on']['rows'] < report['off']['rows']
+    assert ' '.join(report['on']['texts']) == ' '.join(report['off']['texts'])
+    assert all(d > 0 for d in report['on']['durations'])
     if os.getenv('CAPTURE_R5_SIMULATION_OUTPUT'):
         Path(os.environ['CAPTURE_R5_SIMULATION_OUTPUT'] + '.' + provider + '.json').write_text(
             json.dumps(report, indent=2) + '\n'
@@ -270,10 +274,11 @@ def test_same_speaker_scope_cannot_hide_a_new_send_epoch(monkeypatch, enabled):
         'b': CaptureWindowProof('new', (T0 + 0.6, T0 + 1), (T0, T0 + 2)),
     }
     result = merge_live_segments([a], [b], {}, capture_proofs=proofs)
-    assert [s['text'] for s in result.segments] == ['Hello world.']
-    assert known(result.segments) == 0
-    assert result.capture_reasons['a'] == 'merge_gap'
-    assert result.capture_proofs == {}
+    assert [s['text'] for s in result.segments] == ['Hello', 'world.']
+    assert [s['id'] for s in result.segments] == ['a', 'b']
+    assert result.removed_ids == [] and result.absorbed_into == {}
+    assert known(result.segments) == 2
+    assert set(result.capture_proofs) == ({'b'} if enabled else set())
 
 
 @pytest.mark.parametrize('enabled', [False, True])
@@ -302,7 +307,8 @@ async def test_private_proof_cap_and_runtime_disable(monkeypatch):
     assert len(processor._capture_merge_tails) == 32
     monkeypatch.setenv(FLAG, 'false')
     callback([raw('b', 'world.', 0.6, 1)])
-    assert known(await tick(receiver, processor, store)) == 0
+    rows = await tick(receiver, processor, store)
+    assert known(rows) == 2 and [s['id'] for s in rows] == ['a', 'b']
     assert processor._capture_merge_tails == {}
 
 
@@ -313,8 +319,9 @@ async def test_half_open_exclusive_anchor_never_authorizes_hiatus_union(monkeypa
     accept(receiver, sender, 1, 1, wall_end=7)
     callback([raw('a', 'Hello', 0.1, end), raw('b', 'world.', 1.2, 1.6)])
     rows = await tick(receiver, processor, store)
-    assert [s['text'] for s in rows] == ['Hello world.']
-    assert known(rows) == 0
+    assert [s['text'] for s in rows] == ['Hello', 'world.']
+    assert [s['id'] for s in rows] == ['a', 'b']
+    assert known(rows) == 2
 
 
 @pytest.mark.parametrize(
@@ -360,7 +367,7 @@ async def test_proof_is_absent_from_model_storage_and_client_projection(monkeypa
 
 
 @pytest.mark.parametrize('enabled', [False, True])
-async def test_first_gap_becomes_unknown_side_inside_one_provider_batch(monkeypatch, enabled):
+async def test_one_batch_retains_atomic_windows_without_union_proof(monkeypatch, enabled):
     receiver, callback, epoch, sender, processor, store = harness(monkeypatch, enabled)
     accept(receiver, sender, 0, 2)
 
@@ -373,10 +380,10 @@ async def test_first_gap_becomes_unknown_side_inside_one_provider_batch(monkeypa
             and s.labels == dict(population='segment', reason=reason)
         )
 
-    reason = 'known_window' if enabled else 'merge_unknown_side'
+    reason = 'known_window'
     before = value(reason)
     callback([raw('a', 'We', 0.1, 0.4), raw('b', 'heard', 0.6, 0.9), raw('c', 'audio.', 1.1, 1.4)])
     rows = await tick(receiver, processor, store)
-    assert [s['text'] for s in rows] == ['We heard audio.']
-    assert known(rows) == int(enabled)
-    assert value(reason) == before + 1
+    assert [s['text'] for s in rows] == (['We heard audio.'] if enabled else ['We', 'heard', 'audio.'])
+    assert known(rows) == (1 if enabled else 3)
+    assert value(reason) == before + (1 if enabled else 3)

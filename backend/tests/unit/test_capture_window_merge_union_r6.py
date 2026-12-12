@@ -1,4 +1,4 @@
-"""Legacy unknown absorption and diagnostic bytes through the live receiver."""
+"""Live whole-fragment ownership and diagnostic bytes through the live receiver."""
 
 import json
 import os
@@ -45,8 +45,9 @@ async def test_simulated_mixed_boundaries_rows_and_coverage(monkeypatch, provide
         Path(os.environ['CAPTURE_R6_SIMULATION_OUTPUT'] + '.' + provider + '.' + language + '.json').write_text(
             json.dumps(report, indent=2) + '\n'
         )
-    assert report['off']['rows'] == 1 and report['off']['known_window'] == 0
-    assert report['on'] == report['off']
+    assert report['off']['rows'] == 4 and report['off']['known_window'] == 2
+    assert report['on']['rows'] == 3 and report['on']['known_window'] == 1
+    assert ' '.join(report['on']['texts']) == ' '.join(report['off']['texts'])
     assert report['on']['words'] == report['off']['words']
     assert all(d >= 1 for d in report['on']['durations'])
     assert all(len(t.split()) >= 2 for t in report['on']['texts'])
@@ -80,8 +81,9 @@ async def test_dr_smith_callback_before_send_acceptance(monkeypatch, enabled):
             )
             + '\n'
         )
-    assert [s['text'] for s in rows] == ['Lost sentence. Dr. Smith arrived.']
-    assert known(rows) == 0
+    assert [s['text'] for s in rows] == ['Lost sentence.', 'Dr.', 'Smith', 'arrived.']
+    assert [s['id'] for s in rows] == ['u', 'd', 's', 'a']
+    assert known(rows) == 2
 
 
 @pytest.mark.parametrize('enabled', [False, True])
@@ -110,7 +112,7 @@ async def test_dr_smith_callback_before_send_acceptance(monkeypatch, enabled):
         'PGS.',
     ],
 )
-async def test_ambiguous_provider_endings_keep_legacy_absorption(
+async def test_ambiguous_provider_endings_retain_audio_owners(
     monkeypatch, enabled, known_first, language, prefix, continuation, ending
 ):
     receiver, callback, epoch, sender, processor, store = harness(monkeypatch, enabled, 'soniox')
@@ -124,9 +126,9 @@ async def test_ambiguous_provider_endings_keep_legacy_absorption(
     callback([raw('b', continuation, 2, 3.5)])
     rows = await tick(receiver, processor, store)
     # Existing transcript formatting attaches standalone punctuation to its word.
-    expected = (prefix + ' ' + ending).replace(' .', '.') + ' ' + continuation
-    assert [s['text'] for s in rows] == [expected]
-    assert known(rows) == 0
+    assert [s['text'] for s in rows] == [(prefix + ' ' + ending).replace(' .', '.'), continuation]
+    assert [s['id'] for s in rows] == ['a', 'b']
+    assert known(rows) == 1
 
 
 @pytest.mark.parametrize('enabled', [False, True])
@@ -146,7 +148,7 @@ async def test_ambiguous_provider_endings_keep_legacy_absorption(
         ('Lost sentence.', '下一句话。', 1.5, 3.5),
     ],
 )
-async def test_uncertain_or_short_sides_never_split(
+async def test_uncertain_or_short_sides_retain_audio_owners(
     monkeypatch, enabled, known_first, left, right, left_end, right_end
 ):
     receiver, callback, epoch, sender, processor, store = harness(monkeypatch, enabled)
@@ -158,9 +160,12 @@ async def test_uncertain_or_short_sides_never_split(
         accept(receiver, sender, 0, 4)
     callback([raw('b', right, 2, right_end)])
     rows = await tick(receiver, processor, store)
-    expected = (left + ' ' + right).replace(' .', '.').replace(' ?', '?')
-    assert [s['text'] for s in rows] == [expected]
-    assert known(rows) == 0
+    assert [s['text'] for s in rows] == [
+        left.replace(' .', '.').replace(' ?', '?'),
+        right.replace(' .', '.').replace(' ?', '?'),
+    ]
+    assert [s['id'] for s in rows] == ['a', 'b']
+    assert known(rows) == 1
 
 
 @pytest.mark.parametrize('enabled', [False, True])
@@ -168,9 +173,7 @@ async def test_uncertain_or_short_sides_never_split(
 @pytest.mark.parametrize(
     'language,left,right', [('en', 'Lost sentence.', 'Next sentence.'), ('vi', 'Mất câu trước.', 'Câu tiếp theo.')]
 )
-async def test_full_sentence_punctuation_keeps_legacy_absorption(
-    monkeypatch, enabled, known_first, language, left, right
-):
+async def test_full_sentence_punctuation_retains_audio_owners(monkeypatch, enabled, known_first, language, left, right):
     receiver, callback, epoch, sender, processor, store = harness(monkeypatch, enabled)
     receiver.host.request.language = language
     if known_first:
@@ -181,8 +184,9 @@ async def test_full_sentence_punctuation_keeps_legacy_absorption(
         accept(receiver, sender, 0, 4)
     callback([raw('b', right, 2, 3.5)])
     rows = await tick(receiver, processor, store)
-    assert [s['text'] for s in rows] == [left + ' ' + right]
-    assert known(rows) == 0
+    assert [s['text'] for s in rows] == [left, right]
+    assert [s['id'] for s in rows] == ['a', 'b']
+    assert known(rows) == 1
 
 
 async def test_inbound_cassette_and_public_storage_bytes_exclude_private_proof(monkeypatch, tmp_path):

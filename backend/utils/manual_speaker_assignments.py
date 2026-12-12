@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field, StrictStr
 from config.live_capture import capture_window_reason
 from config.audio_timeline import live_capture_window_merge_union_enabled
 from models.capture_window_proof import CaptureWindowProof
+from models.live_segment_ownership import kept_capture_proofs
 from database.read_boundary import parse_payload_strict
 from models.speaker_exclusion import receipt_rejected_speakers
 from models.speaker_label_provenance import project_source
@@ -464,26 +465,6 @@ def _live_merge_anchor(persisted: list[dict], fresh: list[dict]) -> int:
     return tail
 
 
-def _kept_capture_proofs(
-    segments: list[TranscriptSegment],
-    result: list[dict],
-    capture_proofs: Optional[dict[str, CaptureWindowProof]],
-    *,
-    behind_tail: bool,
-) -> dict[str, CaptureWindowProof]:
-    """Proofs for the next merge: the tail's, plus the anchor's when the batch landed behind it."""
-    tail_id = result[-1].get('id') if result else None
-    kept = {
-        str(s.id): s.capture_merge_proof
-        for s in segments
-        if s.capture_merge_proof is not None and (behind_tail or s.id == tail_id)
-    }
-    tail_proof = (capture_proofs or {}).get(str(tail_id))
-    if behind_tail and tail_proof is not None:
-        kept[str(tail_id)] = tail_proof
-    return kept
-
-
 def merge_live_segments(
     persisted: list[dict],
     fresh: list[dict],
@@ -549,6 +530,7 @@ def merge_live_segments(
         incoming,
         protected_segment_ids=covered,
         speaker_bound_ids=speaker_bound,
+        preserve_audio_ownership=True,
     )
     kept = persisted[:anchor] + persisted[anchor:][1:]
     result = kept + [segment.model_dump() for segment in combined.segments]
@@ -560,7 +542,7 @@ def merge_live_segments(
         combined.absorbed_into,
         {str(s.id): s.capture_window_reason for s in combined.joined if s.id},
         {str(s.id) for s in combined.segments if s.id and str(s.id) not in prior_ids},
-        _kept_capture_proofs(combined.segments, result, capture_proofs, behind_tail=anchor != len(persisted) - 1),
+        kept_capture_proofs(combined.segments, result, capture_proofs, behind_tail=anchor != len(persisted) - 1),
     )
 
 
