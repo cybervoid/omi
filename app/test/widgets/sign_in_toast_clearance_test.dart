@@ -33,7 +33,7 @@ class _AppleFails extends AuthenticationProvider {
 
   /// A store build: Apple and Google, not the local-dev button.
   @override
-  bool get isLocalDevProfile => false;
+  bool get usesLocalDevSignIn => false;
 
   @override
   Future<UserCredential?> requestAppleCredential() async =>

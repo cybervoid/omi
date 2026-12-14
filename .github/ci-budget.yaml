@@ -4318,37 +4318,6 @@
       },
       "runs_on": "ubuntu-latest"
     },
-    "selfhost-build.yml/images": {
-      "budget_p50_minutes": 30,
-      "display_name": "Image (${{ matrix.name }})",
-      "expected_runs_class": "non-pr",
-      "expected_runs_per_day": 0,
-      "if": null,
-      "matrix": {
-        "include": [
-          {
-            "dockerfile": "backend/Dockerfile",
-            "name": "backend",
-            "repository": "ghcr.io/cybervoid/omi-backend"
-          },
-          {
-            "dockerfile": "backend/pusher/Dockerfile",
-            "name": "pusher",
-            "repository": "ghcr.io/cybervoid/omi-pusher"
-          }
-        ]
-      },
-      "matrix_size": 2,
-      "needs": [],
-      "owner": "Self-host maintainers",
-      "rationale": "Fork-only candidate build, never a PR or scheduled job. Provisional 30-minute p50 per image covers build, runtime smoke, and immutable GHCR push within the 45-minute ceiling; replace with terminal samples after the first three sync candidates.",
-      "reusable": null,
-      "runner": "linux",
-      "runner_counts": {
-        "linux": 2
-      },
-      "runs_on": "ubuntu-latest"
-    },
     "selfhost-upstream-drift.yml/report": {
       "budget_p50_minutes": 2,
       "display_name": "report",

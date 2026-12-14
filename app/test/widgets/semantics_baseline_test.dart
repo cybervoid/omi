@@ -574,7 +574,7 @@ class _AuthForBaseline extends AuthenticationProvider {
   _AuthForBaseline() : super(initializeListeners: false);
 
   @override
-  bool get isLocalDevProfile => false;
+  bool get usesLocalDevSignIn => false;
 }
 
 class _StubUsageProvider extends ChangeNotifier implements UsageProvider {

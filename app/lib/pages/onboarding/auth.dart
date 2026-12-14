@@ -97,7 +97,7 @@ class _AuthComponentState extends State<AuthComponent> {
                     SizedBox(key: _buttonsTop, width: double.infinity),
 
                     // Sign in buttons
-                    if (!provider.isLocalDevProfile &&
+                    if (!provider.usesLocalDevSignIn &&
                         (widget.debugShowAppleSignIn ?? (Platform.isIOS || Platform.isAndroid))) ...[
                       ConstrainedBox(
                         constraints: const BoxConstraints(minWidth: double.infinity, minHeight: 56),
@@ -139,7 +139,7 @@ class _AuthComponentState extends State<AuthComponent> {
                     ],
 
                     // Google sign in button
-                    if (!provider.isLocalDevProfile)
+                    if (!provider.usesLocalDevSignIn)
                       ConstrainedBox(
                         constraints: const BoxConstraints(minWidth: double.infinity, minHeight: 56),
                         child: ElevatedButton(
@@ -174,12 +174,9 @@ class _AuthComponentState extends State<AuthComponent> {
                         ),
                       ),
 
-                    // Local development sign-in. Only rendered for a local_dev
-                    // build: community builds cannot complete a real OAuth flow,
-                    // because provider OAuth clients are bound to the official
-                    // bundle id and a community build is signed with a suffixed
-                    // one. Never shown in a production-family build.
-                    if (provider.isLocalDevProfile) ...[
+                    // Only emulator-backed development exposes local sign-in.
+                    // Remote self-hosts use the real Firebase provider buttons above.
+                    if (provider.usesLocalDevSignIn) ...[
                       const SizedBox(height: 12),
                       ConstrainedBox(
                         constraints: const BoxConstraints(minWidth: double.infinity, minHeight: 56),

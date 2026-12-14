@@ -79,7 +79,7 @@ class _StoreAuth extends AuthenticationProvider {
   _StoreAuth() : super(initializeListeners: false);
 
   @override
-  bool get isLocalDevProfile => false;
+  bool get usesLocalDevSignIn => false;
 }
 
 AttentionItem _item(String id) => AttentionItem(

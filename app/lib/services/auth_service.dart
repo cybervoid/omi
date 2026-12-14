@@ -869,6 +869,10 @@ class AuthService {
       throw StateError('Local development sign-in is only available in the local_dev profile.');
     }
 
+    if (!Env.shouldUseFirebaseAuthEmulator) {
+      throw StateError('Local development sign-in requires a Firebase Auth emulator. Use provider sign-in instead.');
+    }
+
     final customToken = await _fetchLocalDevCustomToken(uid);
     final credential = await runAccountMutation(() => _firebaseAuth.signInWithCustomToken(customToken));
     await _updateUserPreferences(credential, 'local_dev');

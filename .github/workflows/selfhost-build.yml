@@ -1,16 +1,9 @@
 name: selfhost-build
 
-# Self-host release builds for disposable upstream-sync candidates (fork-only).
-#
-# Produces, without deploying anything:
-#   * backend + pusher runtime images on GHCR, tagged only with the commit SHA,
-#     each import-smoked with upstream's runtime_image_contracts.py before push;
-#   * a release-signed dev APK (historical self-host key) + latest.json for the
-#     authenticated update feed.
-# Deployment to the canary is a separate, manual, digest-pinned step.
-#
-# Only the fork's own secrets are used: the Android signing key and the dev
-# Firebase/client config. No cloud deploy credentials exist in this repository.
+# Focused Android-only rebuild for the second-phone login correction.
+# Based on the accepted build2008 workflow; backend image jobs are intentionally
+# absent on this task branch. This produces a private signed artifact only:
+# no backend deployment, update-feed publication or recording-phone update.
 on:
   push:
     branches:
@@ -28,7 +21,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   group: selfhost-build-${{ github.ref }}
@@ -44,83 +36,6 @@ env:
   API_BASE_URL: ${{ inputs.api_base_url || vars.OMI_SELFHOST_API_BASE_URL || 'https://35.239.109.236.sslip.io/' }}
 
 jobs:
-  images:
-    name: Image (${{ matrix.name }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: backend
-            dockerfile: backend/Dockerfile
-            repository: ghcr.io/cybervoid/omi-backend
-          - name: pusher
-            dockerfile: backend/pusher/Dockerfile
-            repository: ghcr.io/cybervoid/omi-pusher
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Free runner disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android "$AGENT_TOOLSDIRECTORY" || true
-          df -h /
-
-      - uses: docker/setup-buildx-action@v4
-
-      - name: Build image (local only)
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: ${{ matrix.dockerfile }}
-          build-args: |
-            PYTHON_BASE_IMAGE=${{ env.PYTHON_BASE_IMAGE }}
-          platforms: linux/amd64
-          load: true
-          push: false
-          tags: ${{ matrix.repository }}:sha-${{ github.sha }}
-          labels: |
-            org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.source=https://github.com/${{ github.repository }}
-          cache-from: type=gha,scope=selfhost-${{ matrix.name }}
-          cache-to: type=gha,mode=max,scope=selfhost-${{ matrix.name }}
-
-      - name: Smoke image (upstream source-closure + import contract)
-        run: |
-          set -euo pipefail
-          python3 -m pip install -q pyyaml
-          python3 backend/scripts/runtime_image_contracts.py smoke \
-            --dockerfile "${{ matrix.dockerfile }}" \
-            --image "${{ matrix.repository }}:sha-${{ github.sha }}"
-
-      - name: Verify self-host STT opt-in is present
-        if: matrix.name == 'backend'
-        run: |
-          docker run --rm --entrypoint python "${{ matrix.repository }}:sha-${{ github.sha }}" -c \
-            "from config.stt_provider_policy import SELFHOST_DEEPGRAM_ENV, selfhost_deepgram_enabled; assert SELFHOST_DEEPGRAM_ENV == 'OMI_SELFHOST_DEEPGRAM'; print('selfhost opt-in present')"
-
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Push and record digest
-        run: |
-          set -euo pipefail
-          image="${{ matrix.repository }}:sha-${{ github.sha }}"
-          docker push "$image"
-          digest="$(docker buildx imagetools inspect "$image" --format '{{json .Manifest}}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])')"
-          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "unresolved digest" >&2; exit 1; }
-          echo "${{ matrix.name }} ${image%%:*}@${digest}" | tee "image-${{ matrix.name }}.txt"
-          echo "- \`${{ matrix.name }}\`: \`${image%%:*}@${digest}\`" >> "$GITHUB_STEP_SUMMARY"
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: image-${{ matrix.name }}
-          path: image-${{ matrix.name }}.txt
-          retention-days: 30
-
   android:
     name: Release-signed dev APK
     runs-on: ubuntu-latest
@@ -193,6 +108,16 @@ jobs:
           [[ "$API_BASE_URL" == https://* ]] || { echo "API_BASE_URL must be HTTPS" >&2; exit 1; }
           flutter pub get
           dart run build_runner build --delete-conflicting-outputs
+          dart format --output=none --set-exit-if-changed --line-length 120 \
+            lib/pages/onboarding/auth.dart lib/providers/auth_provider.dart lib/services/auth_service.dart \
+            test/unit/remote_selfhost_sign_in_test.dart test/widgets/remote_selfhost_sign_in_test.dart \
+            test/widgets/semantics_baseline_test.dart test/widgets/sign_in_toast_clearance_test.dart \
+            test/widgets/largest_text_entry_screens_test.dart
+          flutter test test/unit/auth_service_local_dev_test.dart test/unit/remote_selfhost_sign_in_test.dart \
+            test/widgets/remote_selfhost_sign_in_test.dart test/widgets/sign_in_toast_clearance_test.dart \
+            test/widgets/largest_text_entry_screens_test.dart
+          flutter test test/unit/remote_selfhost_sign_in_test.dart test/widgets/remote_selfhost_sign_in_test.dart \
+            --dart-define=OMI_SELF_HOSTED_REMOTE=true --dart-define=OMI_RENDER_OUTPUT=build/sign-in-evidence
           flutter build apk --release --flavor dev --target-platform android-arm64 \
             --build-name="$VERSION_NAME" --build-number="$VERSION_CODE" \
             --dart-define=OMI_SELF_HOSTED_REMOTE=true \
@@ -252,6 +177,15 @@ jobs:
             app/build/app/outputs/flutter-apk/latest.json
           retention-days: 7
           if-no-files-found: error
+
+      - name: Upload sign-in render evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: omi-sign-in-render-evidence
+          path: app/build/sign-in-evidence/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Remove signing material
         if: always()
