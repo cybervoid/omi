@@ -18,6 +18,22 @@ allprojects {
 
 allprojects {
     repositories {
+        // Opt-in self-host build only. Never fall back to an unpatched core.
+        def pcmRepo = System.getenv('OMI_PCM_REPO')
+        if (pcmRepo) {
+            exclusiveContent {
+                forRepository {
+                    maven {
+                        url = uri(pcmRepo)
+                        metadataSources {
+                            mavenPom()
+                            ignoreGradleMetadataRedirection()
+                        }
+                    }
+                }
+                filter { includeModule('com.github.canardoux', 'flutter_sound_core') }
+            }
+        }
         google()
         maven {
             name = "KotlinDependencyMirror"

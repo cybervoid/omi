@@ -1,6 +1,6 @@
 name: selfhost-build
 
-# Focused Android-only rebuild for the second-phone login correction.
+# Focused Android-only rebuild for the temporary PCM scheduling correction.
 # Based on the accepted build2008 workflow; backend image jobs are intentionally
 # absent on this task branch. This produces a private signed artifact only:
 # no backend deployment, update-feed publication or recording-phone update.
@@ -69,6 +69,13 @@ jobs:
       - name: Install pinned Android NDK
         run: python3 .github/scripts/install_android_ndk.py --ndk-version "$NDK_VERSION"
 
+      - name: Test and prepare pinned Android PCM reader
+        run: |
+          set -euo pipefail
+          android_jar="$(find "$ANDROID_HOME/platforms" -name android.jar | sort -V | tail -1)"
+          python3 app/scripts/pcm_fix/build.py "$android_jar" "$RUNNER_TEMP/pcm-repo"
+          echo "OMI_PCM_REPO=$RUNNER_TEMP/pcm-repo" >> "$GITHUB_ENV"
+
       - name: Inject signing key and dev client config (secrets)
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -128,6 +135,8 @@ jobs:
         run: |
           set -euo pipefail
           apk=build/app/outputs/flutter-apk/app-dev-release.apk
+          # Fail if the patched error path is absent from the minified APK.
+          unzip -p "$apk" 'classes*.dex' | LC_ALL=C grep -aF 'PCM read failed:' > /dev/null
           bt="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
           "$bt/apksigner" verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/apksigner.txt"
           grep -E '^Verified using|certificate SHA-256 digest' "$RUNNER_TEMP/apksigner.txt"

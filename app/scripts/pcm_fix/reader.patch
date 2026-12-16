@@ -1,0 +1,88 @@
+--- FlautoRecorderEngine.java
++++ FlautoRecorderEngine.java
+@@ -400,0 +401 @@
++			if (n < 0) return n;
+@@ -464,2 +465 @@
+-				if (n == 0)
+-					return 0;
++				if (n <= 0) return n;
+@@ -506,31 +506,23 @@
+-	int writeData(
+-			t_CODEC codec,
+-			Integer numChannels,
+-			Boolean interleaved,
+-			int bufferSize)
+-	{
+-		int n = 0;
+-		while (isRecording ) {
+-			try {
+-
+-				if (codec == t_CODEC.pcm16  || codec == t_CODEC.pcm16WAV ) {
+-					 n = writeData16(codec, numChannels, interleaved
+-							, bufferSize);
+-				} else
+-				if (interleaved) {
+-					 n = writeData32Interleaved(codec, numChannels, interleaved
+-							, bufferSize);
+-				} else
+-				{
+-					n = writeData32(codec, numChannels, interleaved
+-							, bufferSize);
+-				}
+-
+-				if (isRecording)
+-					mainHandler.post(p);
+-				if (n == 0)
+-					break;
+-			} catch (Exception e) {
+-				System.out.println(e);
+-				break;
+-			}
++	// This handler belongs to this engine alone. Lifecycle and reads run on main.
++	private void cancelReads() {
++		isRecording = false;
++		mainHandler.removeCallbacksAndMessages(null);
++	}
++
++	private void readOnce(Integer channels, Boolean interleaved, int size) {
++		try {
++			int n;
++			if (codec == t_CODEC.pcm16 || codec == t_CODEC.pcm16WAV) {
++				n = writeData16(codec, channels, interleaved, size);
++			} else if (interleaved) {
++				n = writeData32Interleaved(codec, channels, interleaved, size);
++			} else {
++				n = writeData32(codec, channels, interleaved, size);
++			}
++			if (n < 0) throw new IOException("AudioRecord.read returned " + n);
++			// Yield after ONE nonblocking read. FIFO puts delivery before the next read.
++			if (isRecording) mainHandler.postDelayed(p, n == 0 ? 10L : 0L);
++		} catch (Exception e) {
++			cancelReads();
++			android.util.Log.e("FlautoPCM", "PCM read failed: " + e);
++			session.stop(); // No Dart stop request: never emit a stop completion.
+@@ -538,3 +529,0 @@
+-		//if (isRecording)
+-			//mainHandler.post(p);
+-		return 1;
+@@ -543 +531,0 @@
+-
+@@ -602,5 +590 @@
+-
+-					if (isRecording) {
+-						int n = writeData( codec, numChannels, interleaved, bufLn);
+-
+-					}
++					if (isRecording && p == this) readOnce(numChannels, interleaved, bufLn);
+@@ -618,0 +603,2 @@
++		cancelReads();
++		p = null;
+@@ -630 +615,0 @@
+-				isRecording = false;
+@@ -644,0 +630 @@
++			cancelReads();
+@@ -656,0 +643 @@
++			if (isRecording) return true;
+@@ -657,0 +645,2 @@
++			isRecording = true;
++			mainHandler.post(p);
